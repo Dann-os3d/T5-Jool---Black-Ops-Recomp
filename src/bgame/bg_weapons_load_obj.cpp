@@ -2112,11 +2112,11 @@ WeaponFullDef *__cdecl BG_LoadWeaponVariantDefInternal(const char *folder, char 
     weapFullDef->weapDef.flameTableFirstPersonPtr = 0;
     weapFullDef->weapDef.flameTableThirdPersonPtr = 0;
     bg_nextParseFlameTableIndex = 0;
-    if (*weapFullDef->weapDef.flameTableFirstPerson)
+    if (weapFullDef->weapDef.flameTableFirstPerson && *weapFullDef->weapDef.flameTableFirstPerson) // T5Jool: unset in a weapon file -> NULL
         weapFullDef->weapDef.flameTableFirstPersonPtr = BG_GetFlameTable(
             folder,
             (char *)weapFullDef->weapDef.flameTableFirstPerson);
-    if (*weapFullDef->weapDef.flameTableThirdPerson)
+    if (weapFullDef->weapDef.flameTableThirdPerson && *weapFullDef->weapDef.flameTableThirdPerson) // T5Jool: unset in a weapon file -> NULL
         weapFullDef->weapDef.flameTableThirdPersonPtr = BG_GetFlameTable(
             folder,
             (char *)weapFullDef->weapDef.flameTableThirdPerson);

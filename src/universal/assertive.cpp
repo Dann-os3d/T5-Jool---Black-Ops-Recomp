@@ -635,6 +635,26 @@ bool Assert_MyHandler(const char *filename, int line, int type, const char *fmt,
         fflush(stdout);
         return 0;
     }
+#ifdef T5_POSIX
+    // T5Jool: the retail game shipped without asserts. A failed check that is not an internal error is
+    // logged once per place and the game goes on, as it did on PC; a trap here was a crash for players
+    // (a NaN bullet spread, a stick value just past 1...). T5_ASSERT_BREAK=1 stops on every one again.
+    static const char *s_seenFile[128];
+    static int s_seenLine[128];
+    static int s_seenCount;
+    const bool keepGoing = type != 2 && !getenv("T5_ASSERT_BREAK");
+    if ( keepGoing )
+    {
+        for ( int i = 0; i < s_seenCount; ++i )
+            if ( s_seenLine[i] == line && s_seenFile[i] == filename )
+                return 1;
+        if ( s_seenCount < 128 )
+        {
+            s_seenFile[s_seenCount] = filename;
+            s_seenLine[s_seenCount++] = line;
+        }
+    }
+#endif
     isHandlingAssert = 1;
     lastAssertType = type;
 
@@ -660,6 +680,14 @@ bool Assert_MyHandler(const char *filename, int line, int type, const char *fmt,
 
     isHandlingAssert = 0;
 
+#ifdef T5_POSIX
+    if ( keepGoing )
+    {
+        printf("(T5Jool: continuing, as the retail game would)\n");
+        fflush(stdout);
+        return 1;
+    }
+#endif
     // 0 so the caller's own __debugbreak() is the point of arrest: the stack we
     // read is then the one that actually asserted, not this handler's.
     return 0;

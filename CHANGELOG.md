@@ -11,6 +11,9 @@
 ### Fixes
 - Crash in game with the touch stick or a pad pushed to a diagonal (an engine check on the stick value, SIGTRAP)
 - Crash when the game went to the background with a custom Vulkan driver (Turnip, PanVK): the surface was recreated through the wrong Vulkan loader
+- Crash when a bullet's spread was not a valid number (Kino der Toten)
+- Crash at the start with mods whose weapon files leave the flame tables empty
+- Failed internal checks no longer stop the game: like the retail game, it logs them and goes on
 
 ## v0.10-alpha
 *November 2026*
