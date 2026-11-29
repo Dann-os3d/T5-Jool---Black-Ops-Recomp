@@ -14,6 +14,9 @@
 - Crash when a bullet's spread was not a valid number (Kino der Toten)
 - Crash at the start with mods whose weapon files leave the flame tables empty
 - Failed internal checks no longer stop the game: like the retail game, it logs them and goes on
+- Crash in Create a Class when a list scrolled by itself (a 32-bit offset read past the scroll data)
+- A mod whose zone could not be converted no longer stops the game: the launcher says so and starts the base game
+- Crash when the game stopped with an error while starting
 
 ## v0.10-alpha
 *November 2026*

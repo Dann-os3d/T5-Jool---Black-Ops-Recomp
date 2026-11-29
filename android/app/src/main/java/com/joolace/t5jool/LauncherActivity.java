@@ -1784,6 +1784,10 @@ public class LauncherActivity extends Activity {
                 dlg.dismiss();
                 if (bad > 0)
                     toast(bad + " zones could not be converted (see kbz/convert.log)");
+                String m = mSettings.mod;
+                if (m != null && !m.isEmpty() && T5Settings.isMod(new File(new File(mSettings.gameDir, "mods"), m))
+                    && !new File(new File(new File(mSettings.gameDir, "mods"), m), "mod.kbz").isFile())
+                    toast("The mod " + m + " could not be prepared: starting the base game (see kbz/convert.log)");
                 then.run();
             });
         }, "T5ZoneConvert").start();

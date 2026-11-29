@@ -1143,6 +1143,10 @@ void __cdecl CL_ShutdownDemo()
 {
     clientConnection_t *clc; // [esp+0h] [ebp-8h]
 
+    // T5Jool: an error while the game starts (a missing mod zone) shuts down before the client
+    // connections are allocated
+    if ( !clientConnections )
+        return;
     clc = CL_GetLocalClientConnection(0);
     if ( clc->demofile )
     {

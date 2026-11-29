@@ -315,7 +315,9 @@ final class T5Settings {
         if (playerName != null && !playerName.trim().isEmpty())
             set(a, "name", playerName.trim());
         // mod: the engine loads mods/<name>/mod.kbz (converted by the launcher next to mod.ff) and its files
-        if (mod != null && !mod.isEmpty() && isMod(new File(new File(gameDir, "mods"), mod)))
+        // only once its zone is converted: without mod.kbz the game stopped with "Missing game file"
+        File modDir = new File(new File(gameDir, "mods"), mod == null ? "" : mod);
+        if (mod != null && !mod.isEmpty() && isMod(modDir) && new File(modDir, "mod.kbz").isFile())
             set(a, "fs_game", "mods/" + mod);
         set(a, "bo1_touch_opacity", String.valueOf(touchOpacity / 100.0f));
         set(a, "bo1_touch_scale", String.valueOf(touchScale / 100.0f));
