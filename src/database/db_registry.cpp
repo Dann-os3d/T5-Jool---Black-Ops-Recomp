@@ -4297,6 +4297,12 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
         // loader on the raw .ff would corrupt pointers and crash, so we treat
         // the zone as an (empty) success and let assets be reported missing at
         // lookup -- which pinpoints the next asset type to add to the converter.
+#ifdef T5_POSIX
+        // T5Jool: a mod's zone (and a user map) is opened by DB_ModXFileHandle from its own folder, but
+        // filename still held the base game's zone/<language>/ path, so its .kbz was looked for there
+        if ( zoneDir == FFD_MOD_DIR || zoneDir == FFD_USER_MAP )
+            DB_BuildOSPath_FromSource(g_zoneNames[g_zoneIndex].name, zoneDir, 0x100u, filename);
+#endif
         int nxKbz = DB_TryLoadKbz(g_zoneNames[g_zoneIndex].name, filename, zone);
         CloseHandle(zoneFile); // DB_LoadXFile would have consumed+closed it
         if ( nxKbz == 0 )
