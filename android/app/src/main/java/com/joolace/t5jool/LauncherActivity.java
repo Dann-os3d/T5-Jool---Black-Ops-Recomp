@@ -2202,7 +2202,7 @@ public class LauncherActivity extends Activity {
         String l = fileName.toLowerCase(Locale.US);
         if (l.endsWith(".zip"))
             return DXVK_KIND_ZIP;
-        if (l.endsWith(".tar.gz") || l.endsWith(".tgz"))
+        if (l.endsWith(".tar.gz") || l.endsWith(".tgz") || l.endsWith("_tar.gz") || l.endsWith("_tgz")) // [DXVK-SNIFF]
             return DXVK_KIND_TARGZ;
         return DXVK_KIND_SO;
     }
@@ -2302,6 +2302,8 @@ public class LauncherActivity extends Activity {
                 }
                 if (type == '0' || type == 0) { // archivo regular
                     String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.US);
+                    if (base.endsWith(".dll") && base.contains("d3d9")) // [DXVK-SNIFF]
+                        mDxvkOnlyWindows = true;
                     if (size > 0 && base.endsWith(".so") && (base.contains("d3d9") || base.contains("dxvk"))) {
                         try (OutputStream os = new FileOutputStream(lib)) {
                             byte[] buf = new byte[65536];
@@ -2338,6 +2340,34 @@ public class LauncherActivity extends Activity {
         return p == null ? "dxvk" : p.substring(p.lastIndexOf('/') + 1);
     }
 
+    // ------------------------------------------------------------------ tipo por contenido [DXVK-SNIFF]
+    /** true si el ultimo archivo/carpeta importado traia d3d9.dll de Windows pero ninguna .so de Android */
+    private boolean mDxvkOnlyWindows;
+
+    /** El contenido manda sobre el nombre: gzip 1f 8b, zip "PK\3\4", ELF 7f "ELF". Si no se reconoce, vale el nombre. */
+    private static int sniffDxvkKind(InputStream in, int fallback) {
+        try {
+            in.mark(8);
+            byte[] m = new byte[4];
+            int n = 0;
+            while (n < 4) {
+                int r = in.read(m, n, 4 - n);
+                if (r < 0)
+                    break;
+                n += r;
+            }
+            in.reset();
+            if (n >= 2 && (m[0] & 0xff) == 0x1f && (m[1] & 0xff) == 0x8b)
+                return DXVK_KIND_TARGZ;
+            if (n >= 4 && m[0] == 'P' && m[1] == 'K' && m[2] == 3 && m[3] == 4)
+                return DXVK_KIND_ZIP;
+            if (n >= 4 && m[0] == 0x7f && m[1] == 'E' && m[2] == 'L' && m[3] == 'F')
+                return DXVK_KIND_SO;
+        } catch (Exception ignored) {
+        }
+        return fallback;
+    }
+
     /** ELF a 64 bit per AArch64: l'unico formato che il gioco puo' caricare */
     private static boolean looksLikeArm64Elf(File f) {
         try (FileInputStream in = new FileInputStream(f)) {
@@ -2354,8 +2384,10 @@ public class LauncherActivity extends Activity {
      * Copia una libreria DXVK in files/dxvk/<nome>/libdxvk_d3d9.so (o la estrae da uno zip) e controlla che sia
      * una .so arm64. Ritorna il nome della voce creata, o null senza lasciare nulla su disco.
      */
-    private String installDxvk(String fileName, InputStream in, int kind) {
-        String safe = fileName.replaceAll("(?i)\\.(tar\\.gz|tgz|so|zip)$", "").replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+    private String installDxvk(String fileName, InputStream rawIn, int kind) {
+        InputStream in = new java.io.BufferedInputStream(rawIn, 65536); // [DXVK-SNIFF]
+        kind = sniffDxvkKind(in, kind);
+        String safe = fileName.replaceAll("(?i)[._](tar\\.gz|tgz|so|zip)$", "").replaceAll("[^A-Za-z0-9._ -]", "_").trim();
         if (safe.isEmpty() || safe.equalsIgnoreCase("libdxvk_d3d9"))
             safe = "dxvk-" + stamp();
         String name = safe;
@@ -2378,6 +2410,8 @@ public class LauncherActivity extends Activity {
                         if (e.isDirectory())
                             continue;
                         String base = new File(e.getName()).getName().toLowerCase(Locale.US);
+                        if (base.endsWith(".dll") && base.contains("d3d9")) // [DXVK-SNIFF]
+                            mDxvkOnlyWindows = true;
                         if (base.endsWith(".so") && (base.contains("d3d9") || base.contains("dxvk"))) {
                             try (OutputStream os = new FileOutputStream(lib)) {
                                 copy(zis, os);
@@ -2410,6 +2444,7 @@ public class LauncherActivity extends Activity {
     private void importDxvkFromUri(Uri uri) {
         String fileName = uriDisplayName(uri);
         String name = null;
+        mDxvkOnlyWindows = false; // [DXVK-SNIFF]
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             name = installDxvk(fileName, in, dxvkKind(fileName));
         } catch (Exception e) {
@@ -2417,7 +2452,9 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (name == null) {
-            toast("That is not a valid arm64 DXVK library (libdxvk_d3d9.so, or a .zip / .tar.gz that contains it)");
+            toast(mDxvkOnlyWindows
+                ? "This archive only has Windows DLLs (d3d9.dll). The game needs an Android arm64 libdxvk_d3d9.so, so official DXVK releases do not work"
+                : "That is not a valid arm64 DXVK library (libdxvk_d3d9.so, or a .zip / .tar.gz that contains it)");
             return;
         }
         mSettings.dxvk = name;
@@ -2454,6 +2491,7 @@ public class LauncherActivity extends Activity {
     private void importDxvkTree(Uri tree) {
         final int[] count = { 0 };
         final String[] last = { null };
+        mDxvkOnlyWindows = false; // [DXVK-SNIFF]
         try {
             scanDxvkFolder(tree, DocumentsContract.getTreeDocumentId(tree), "", 0, count, last);
         } catch (Exception e) {
@@ -2461,7 +2499,9 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (count[0] == 0) {
-            toast("No arm64 DXVK library (.so, .zip or .tar.gz with d3d9 / dxvk in its name) found in that folder");
+            toast(mDxvkOnlyWindows
+                ? "Found DXVK archives, but they only have Windows DLLs. The game needs an Android arm64 libdxvk_d3d9.so"
+                : "No arm64 DXVK library (.so, .zip or .tar.gz with d3d9 / dxvk in its name) found in that folder");
             return;
         }
         mSettings.dxvk = last[0];
