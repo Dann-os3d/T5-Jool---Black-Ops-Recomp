@@ -74,6 +74,8 @@ public class LauncherActivity extends Activity {
     private static final int REQ_DRIVER = 1;
     private static final int REQ_FOLDER = 2;
     private static final int REQ_LSFG_DLL = 3;
+    private static final int REQ_DXVK_FILE = 4; // [DXVK-SELECTOR]
+    private static final int REQ_DXVK_FOLDER = 5;
 
     // tema: nero e rosso
     private static final int BG = Color.rgb(10, 10, 12);
@@ -1125,6 +1127,17 @@ public class LauncherActivity extends Activity {
         card("Import a driver", "A Turnip / Adreno driver .zip with meta.json", null, chevron(), v -> importDriver());
         if (!mSettings.driver.isEmpty())
             card("Delete selected driver", null, mSettings.driver, chevron(), v -> deleteDriver());
+
+        section("DXVK", "Direct3D 9 to Vulkan layer. Import extra builds (arm64 libdxvk_d3d9.so) and pick one here. "
+            + "Changing it needs no reinstall; choose the bundled one to go back");
+        choice("DXVK version", "Build used by the game", dxvkLabels(), dxvkIndex(), which -> {
+            List<String> names = dxvkNames();
+            mSettings.dxvk = which == 0 || which > names.size() ? "" : names.get(which - 1);
+        });
+        card("Import DXVK (file)", "A libdxvk_d3d9.so, or a .zip that contains it", null, chevron(), v -> importDxvkFile());
+        card("Import DXVK (folder)", "Imports every DXVK .so / .zip found in the folder", null, chevron(), v -> importDxvkFolder());
+        if (!mSettings.dxvk.isEmpty())
+            card("Delete selected DXVK", null, mSettings.dxvk, chevron(), v -> deleteDxvk());
     }
 
     private void buildGraphics() {
@@ -1934,7 +1947,8 @@ public class LauncherActivity extends Activity {
         return "T5Jool " + versionName() + "\n"
             + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + " (" + socName() + ")\n"
             + "Android: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n"
-            + "Driver: " + (mSettings.driver == null || mSettings.driver.isEmpty() ? "system" : mSettings.driver) + "\n";
+            + "Driver: " + (mSettings.driver == null || mSettings.driver.isEmpty() ? "system" : mSettings.driver) + "\n"
+            + "DXVK: " + (mSettings.dxvk == null || mSettings.dxvk.isEmpty() ? "bundled" : mSettings.dxvk) + "\n";
     }
 
     /**
@@ -2065,6 +2079,14 @@ public class LauncherActivity extends Activity {
             showSettings();
             return;
         }
+        if (request == REQ_DXVK_FILE) { // [DXVK-SELECTOR]
+            importDxvkFromUri(data.getData());
+            return;
+        }
+        if (request == REQ_DXVK_FOLDER) {
+            importDxvkTree(data.getData());
+            return;
+        }
         if (request != REQ_DRIVER)
             return;
         try {
@@ -2120,6 +2142,230 @@ public class LauncherActivity extends Activity {
         else
             showHome();
         return true;
+    }
+
+    // ------------------------------------------------------------------ DXVK importati [DXVK-SELECTOR]
+    private List<String> dxvkNames() {
+        List<String> names = new ArrayList<>();
+        File[] dirs = T5Settings.dxvkDir(this).listFiles();
+        if (dirs != null)
+            for (File d : dirs)
+                if (d.isDirectory() && new File(d, T5Settings.DXVK_LIB).isFile())
+                    names.add(d.getName());
+        java.util.Collections.sort(names);
+        return names;
+    }
+
+    private String[] dxvkLabels() {
+        List<String> labels = new ArrayList<>();
+        labels.add("Bundled DXVK 2.5.3 (default)");
+        labels.addAll(dxvkNames());
+        return labels.toArray(new String[0]);
+    }
+
+    private int dxvkIndex() {
+        int idx = dxvkNames().indexOf(mSettings.dxvk);
+        return idx >= 0 ? idx + 1 : 0;
+    }
+
+    private void importDxvkFile() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, REQ_DXVK_FILE);
+    }
+
+    private void importDxvkFolder() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_DXVK_FOLDER);
+        } catch (Exception e) {
+            toast("This device has no folder picker: use \"Import DXVK (file)\"");
+        }
+    }
+
+    private void deleteDxvk() {
+        if (mSettings.dxvk.isEmpty())
+            return;
+        deleteTree(new File(T5Settings.dxvkDir(this), mSettings.dxvk));
+        mSettings.dxvk = "";
+        mSettings.save(this);
+        showSettings();
+    }
+
+    /** nome visibile di un documento scelto dal selettore di file */
+    private String uriDisplayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null)
+                return c.getString(0);
+        } catch (Exception ignored) {
+        }
+        String p = uri.getLastPathSegment();
+        return p == null ? "dxvk" : p.substring(p.lastIndexOf('/') + 1);
+    }
+
+    /** ELF a 64 bit per AArch64: l'unico formato che il gioco puo' caricare */
+    private static boolean looksLikeArm64Elf(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] h = new byte[20];
+            if (in.read(h) < 20)
+                return false;
+            return h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && h[4] == 2 && (h[18] & 0xff) == 183;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Copia una libreria DXVK in files/dxvk/<nome>/libdxvk_d3d9.so (o la estrae da uno zip) e controlla che sia
+     * una .so arm64. Ritorna il nome della voce creata, o null senza lasciare nulla su disco.
+     */
+    private String installDxvk(String fileName, InputStream in, boolean isZip) {
+        String safe = fileName.replaceAll("(?i)\\.(so|zip)$", "").replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+        if (safe.isEmpty() || safe.equalsIgnoreCase("libdxvk_d3d9"))
+            safe = "dxvk-" + stamp();
+        String name = safe;
+        for (int n = 2; new File(T5Settings.dxvkDir(this), name).exists(); n++)
+            name = safe + "-" + n;
+        File dir = new File(T5Settings.dxvkDir(this), name);
+        dir.mkdirs();
+        File lib = new File(dir, T5Settings.DXVK_LIB);
+        try {
+            if (isZip) {
+                boolean found = false;
+                try (ZipInputStream zis = new ZipInputStream(in)) {
+                    ZipEntry e;
+                    while (!found && (e = zis.getNextEntry()) != null) {
+                        if (e.isDirectory())
+                            continue;
+                        String base = new File(e.getName()).getName().toLowerCase(Locale.US);
+                        if (base.endsWith(".so") && (base.contains("d3d9") || base.contains("dxvk"))) {
+                            try (OutputStream os = new FileOutputStream(lib)) {
+                                copy(zis, os);
+                            }
+                            found = true;
+                        }
+                    }
+                }
+                if (!found) {
+                    deleteTree(dir);
+                    return null;
+                }
+            } else {
+                try (OutputStream os = new FileOutputStream(lib)) {
+                    copy(in, os);
+                }
+            }
+        } catch (Exception e) {
+            deleteTree(dir);
+            return null;
+        }
+        if (lib.length() < 100000 || !looksLikeArm64Elf(lib)) {
+            deleteTree(dir);
+            return null;
+        }
+        return name;
+    }
+
+    /** un solo file scelto dall'utente: .so o .zip; poi si puo' dargli un nome */
+    private void importDxvkFromUri(Uri uri) {
+        String fileName = uriDisplayName(uri);
+        String name = null;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            name = installDxvk(fileName, in, fileName.toLowerCase(Locale.US).endsWith(".zip"));
+        } catch (Exception e) {
+            toast("Import failed: " + e.getMessage());
+            return;
+        }
+        if (name == null) {
+            toast("That is not a valid arm64 DXVK library (libdxvk_d3d9.so, or a .zip that contains it)");
+            return;
+        }
+        mSettings.dxvk = name;
+        mSettings.save(this);
+        toast("DXVK imported and selected: " + name);
+        renameDxvkDialog(name);
+    }
+
+    private void renameDxvkDialog(final String current) {
+        final EditText e = new EditText(this);
+        e.setText(current);
+        e.setSingleLine(true);
+        new AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Name for this DXVK")
+            .setView(e)
+            .setPositiveButton("OK", (d, w) -> {
+                String safe = e.getText().toString().replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+                if (!safe.isEmpty() && !safe.equals(current)) {
+                    File dst = new File(T5Settings.dxvkDir(this), safe);
+                    if (dst.exists() || !new File(T5Settings.dxvkDir(this), current).renameTo(dst))
+                        toast("Could not use that name, keeping " + current);
+                    else {
+                        mSettings.dxvk = safe;
+                        mSettings.save(this);
+                    }
+                }
+                showSettings();
+            })
+            .setNegativeButton("Keep name", (d, w) -> showSettings())
+            .show();
+    }
+
+    /** cartella scelta dall'utente: cerca (fino a 3 livelli) le librerie DXVK e le importa tutte */
+    private void importDxvkTree(Uri tree) {
+        final int[] count = { 0 };
+        final String[] last = { null };
+        try {
+            scanDxvkFolder(tree, DocumentsContract.getTreeDocumentId(tree), "", 0, count, last);
+        } catch (Exception e) {
+            toast("Import failed: " + e.getMessage());
+            return;
+        }
+        if (count[0] == 0) {
+            toast("No arm64 DXVK library (.so or .zip with d3d9 / dxvk in its name) found in that folder");
+            return;
+        }
+        mSettings.dxvk = last[0];
+        mSettings.save(this);
+        toast(count[0] + " DXVK imported. Selected: " + last[0]);
+        showSettings();
+    }
+
+    private void scanDxvkFolder(Uri tree, String docId, String folderName, int depth, int[] count, String[] last) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        List<String[]> items = new ArrayList<>();
+        try (android.database.Cursor c = getContentResolver().query(children, new String[] {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE }, null, null, null)) {
+            while (c != null && c.moveToNext())
+                items.add(new String[] { c.getString(0), c.getString(1), c.getString(2) });
+        } catch (Exception e) {
+            return;
+        }
+        for (String[] it : items) {
+            if (it[1] == null)
+                continue;
+            String lower = it[1].toLowerCase(Locale.US);
+            if (DocumentsContract.Document.MIME_TYPE_DIR.equals(it[2])) {
+                if (depth < 3)
+                    scanDxvkFolder(tree, it[0], it[1], depth + 1, count, last);
+                continue;
+            }
+            boolean zip = lower.endsWith(".zip");
+            if (!(zip || lower.endsWith(".so")) || !(lower.contains("d3d9") || lower.contains("dxvk")))
+                continue;
+            // un libdxvk_d3d9.so dentro una cartella "dxvk-2.7": la voce si chiama come la cartella
+            String base = lower.equals(T5Settings.DXVK_LIB) && !folderName.isEmpty() ? folderName : it[1];
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, it[0]);
+            try (InputStream in = getContentResolver().openInputStream(doc)) {
+                String name = installDxvk(base, in, zip);
+                if (name != null) {
+                    count[0]++;
+                    last[0] = name;
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------ aggiornamenti

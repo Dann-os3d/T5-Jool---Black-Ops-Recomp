@@ -59,6 +59,17 @@ public class GameActivity extends SDLActivity {
 
     @Override
     public void loadLibraries() {
+        // [DXVK-SELECTOR] DXVK importato: si carica PRIMA di libmain.so. libmain.so dipende da "libdxvk_d3d9.so" e il
+        // linker di Android riusa la libreria gia' caricata con lo stesso nome invece di quella dell'APK.
+        File customDxvk = mSettings.dxvkLib(this);
+        if (customDxvk != null) {
+            try {
+                System.load(customDxvk.getAbsolutePath());
+                Log.i(TAG, "DXVK importato: " + customDxvk);
+            } catch (Throwable e) {
+                Log.w(TAG, "DXVK importato non caricato, uso quello incluso: " + e);
+            }
+        }
         SDL.loadLibrary("SDL2", this);
         // T5Jool 0.9: a native 64-bit engine, loaded like any library (no more low-address loader)
         SDL.loadLibrary(gameLibrary(), this);

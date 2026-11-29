@@ -24,6 +24,7 @@ final class T5Settings {
 
     String gameDir;
     String driver;      // "" = driver di sistema, altrimenti nome della cartella in files/drivers
+    String dxvk = "";   // [DXVK-SELECTOR] "" = DXVK incluso nell'APK, altrimenti cartella in files/dxvk
     int resolution;     // percentuale (vecchia impostazione, usata se renderHeight e' 0)
     int renderHeight;   // altezza di rendering in pixel (0 = nativa / usa resolution)
     int quality;        // 0 basso, 1 medio, 2 alto
@@ -130,6 +131,21 @@ final class T5Settings {
         return new File(ctx.getFilesDir(), "drivers");
     }
 
+    // [DXVK-SELECTOR] DXVK importati: files/dxvk/<nome>/libdxvk_d3d9.so
+    static final String DXVK_LIB = "libdxvk_d3d9.so";
+
+    static File dxvkDir(Context ctx) {
+        return new File(ctx.getFilesDir(), "dxvk");
+    }
+
+    /** Libreria DXVK importata e selezionata, o null per usare quella dell'APK. */
+    File dxvkLib(Context ctx) {
+        if (dxvk == null || dxvk.isEmpty())
+            return null;
+        File f = new File(new File(dxvkDir(ctx), dxvk), DXVK_LIB);
+        return f.isFile() ? f : null;
+    }
+
     static File marker(Context ctx) {
         return new File(ctx.getFilesDir(), "game_running");
     }
@@ -139,6 +155,7 @@ final class T5Settings {
         T5Settings s = new T5Settings();
         s.gameDir = p.getString("gameDir", new File(root(), "game").getAbsolutePath());
         s.driver = p.getString("driver", "");
+        s.dxvk = p.getString("dxvk", ""); // [DXVK-SELECTOR]
         s.resolution = p.getInt("resolution", 100);
         s.renderHeight = p.getInt("renderHeight", 0);
         s.quality = p.getInt("quality", 1);
@@ -184,6 +201,7 @@ final class T5Settings {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("gameDir", gameDir)
             .putString("driver", driver)
+            .putString("dxvk", dxvk == null ? "" : dxvk) // [DXVK-SELECTOR]
             .putInt("resolution", resolution)
             .putInt("renderHeight", renderHeight)
             .putInt("quality", quality)
@@ -262,6 +280,8 @@ final class T5Settings {
         a.add("--t5-cache=" + new File(ctx.getFilesDir(), "shadercache").getAbsolutePath());
         a.add("--t5-marker=" + marker(ctx).getAbsolutePath());
         a.add("--t5-env=BO1_GAME_DIR=" + gameDir);
+        if (dxvkLib(ctx) != null) // [DXVK-SELECTOR]
+            a.add("--t5-env=T5_DXVK_NAME=" + dxvk);
         if (renderer == 1)
             // OpenGL ES: the D3D9 calls go to the GL backend, no Vulkan driver and none of DXVK's extras
             a.add("--t5-env=T5_RENDERER=gl");
