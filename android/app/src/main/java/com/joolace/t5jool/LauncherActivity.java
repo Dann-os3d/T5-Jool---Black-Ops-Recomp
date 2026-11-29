@@ -1018,7 +1018,7 @@ public class LauncherActivity extends Activity {
     // ------------------------------------------------------------------------------- preset grafici
     private static final String[] PRESET_LABELS = { "Potato", "Battery", "Balanced", "Quality", "Smooth" };
     private static final String[] PRESET_HINTS = {
-        "540p, low quality, 30 FPS, no extras: for weak devices, as light as it gets",
+        "360p, Potato quality, 30 FPS, no extras: for weak devices, as light as it gets",
         "720p, low quality, 30 FPS: cooler and longer battery",
         "About 900p, medium quality, 60 FPS, FXAA: the best mix for most devices",
         "Native resolution, high quality, 60 FPS, FXAA",
@@ -1040,7 +1040,7 @@ public class LauncherActivity extends Activity {
         int[] screen = T5Settings.screenSize(this);
         int h;
         switch (p) {
-            case 0: h = nearestHeight(540); mSettings.quality = 3; mSettings.fps = 30; mSettings.postAa = 0; break;
+            case 0: h = nearestHeight(360); mSettings.quality = 3; mSettings.fps = 30; mSettings.postAa = 0; break;
             case 1: h = nearestHeight(720); mSettings.quality = 0; mSettings.fps = 30; mSettings.postAa = 0; break;
             case 2: h = nearestHeight(900); mSettings.quality = 1; mSettings.fps = 60; mSettings.postAa = 1; break;
             case 3: h = 0; mSettings.quality = 2; mSettings.fps = 60; mSettings.postAa = 1; break;

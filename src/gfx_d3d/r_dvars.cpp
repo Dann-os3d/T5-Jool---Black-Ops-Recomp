@@ -657,12 +657,19 @@ void __cdecl R_RegisterDvars()
     r_fastSkin = _Dvar_RegisterBool("r_fastSkin", 0, 1u, "Enable fast model skinning");
     r_smc_enable = _Dvar_RegisterBool("r_smc_enable", 1, 0, "Enable static model cache");
     r_pretess = _Dvar_RegisterBool("r_pretess", 1, 0, "Batch surfaces to reduce primitive count");
+#ifdef T5_POSIX
+    // The launcher's Potato preset raises these to drop detail sooner. They only lower detail, so they need
+    // not be cheat protected (a cheat dvar is reset to its default when it registers).
+#define T5_LOD_SCALE_FLAGS 0u
+#else
+#define T5_LOD_SCALE_FLAGS 0x80u
+#endif
     r_lodScaleRigid = _Dvar_RegisterFloat(
                                             "r_lodScaleRigid",
                                             1.0,
                                             0.0,
                                             3.4028235e38,
-                                            0x80u,
+                                            T5_LOD_SCALE_FLAGS,
                                             "Scale the level of detail distance for rigid models (larger reduces detail)");
     r_lodBiasRigid = _Dvar_RegisterFloat(
                                          "r_lodBiasRigid",
@@ -676,7 +683,7 @@ void __cdecl R_RegisterDvars()
                                                 1.0,
                                                 0.0,
                                                 3.4028235e38,
-                                                0x80u,
+                                                T5_LOD_SCALE_FLAGS,
                                                 "Scale the level of detail distance for skinned models (larger reduces detail)");
     r_lodBiasSkinned = _Dvar_RegisterFloat(
                                              "r_lodBiasSkinned",

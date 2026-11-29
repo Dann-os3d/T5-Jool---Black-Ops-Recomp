@@ -338,9 +338,10 @@ final class T5Settings {
             case 3: // Potato: tutto al minimo, per i dispositivi deboli
                 set(a, "r_picmip", "3"); set(a, "r_picmip_bump", "3"); set(a, "r_picmip_spec", "3");
                 set(a, "sm_enable", "0"); set(a, "r_dof_enable", "0"); set(a, "r_glow", "0"); set(a, "r_distortion", "0");
-                set(a, "fx_marks", "0"); set(a, "fx_drawClouds", "0"); set(a, "r_aaSamples", "1");
-                set(a, "r_texFilterAnisoMax", "1"); set(a, "r_lodScaleRigid", "2"); set(a, "r_lodScaleSkinned", "2");
-                set(a, "r_dlightLimit", "1"); set(a, "cg_brass", "0");
+                set(a, "fx_marks", "0"); set(a, "fx_marks_ents", "0"); set(a, "r_aaSamples", "1");
+                set(a, "r_texFilterAnisoMax", "1"); set(a, "r_lodScaleRigid", "3"); set(a, "r_lodScaleSkinned", "3");
+                set(a, "r_picmip_water", "1"); set(a, "r_dlightLimit", "0"); set(a, "cg_brass", "0");
+                set(a, "ragdoll_max_simulating", "2");
                 break;
             case 0:
                 set(a, "r_picmip", "2"); set(a, "sm_enable", "0"); set(a, "r_dof_enable", "0");
