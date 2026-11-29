@@ -1,3 +1,37 @@
+diff --git a/src/d3d9/d3d9_common_texture.cpp b/src/d3d9/d3d9_common_texture.cpp
+index ec410a5..e6c7671 100644
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -417,6 +417,29 @@ namespace dxvk {
+     if (ResourceType == D3DRTYPE_CUBETEXTURE)
+       imageInfo.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+ 
++#ifdef __ANDROID__
++    // T5Jool: some Mesa builds for Mali (PanVK) sample BC formats but refuse them as mutable images, the
++    // flag DXVK sets so it can also make an sRGB view. Without that flag the texture still works; only
++    // sRGB sampling of it is lost, so the format is marked as not sRGB-compatible.
++    if (isMutable && isColorFormat
++     && !CheckImageSupport(&imageInfo, VK_IMAGE_TILING_OPTIMAL)
++     && !CheckImageSupport(&imageInfo, VK_IMAGE_TILING_LINEAR)) {
++      DxvkImageCreateInfo plainInfo = imageInfo;
++      plainInfo.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++      plainInfo.viewFormatCount = 0;
++      plainInfo.viewFormats     = nullptr;
++
++      if (CheckImageSupport(&plainInfo, VK_IMAGE_TILING_OPTIMAL)
++       || CheckImageSupport(&plainInfo, VK_IMAGE_TILING_LINEAR)) {
++        static bool logged = false;
++        if (!std::exchange(logged, true))
++          Logger::warn(str::format("D3D9: ", m_desc.Format, " is not supported as a mutable image, creating it without sRGB views"));
++        imageInfo = plainInfo;
++        const_cast<D3D9_VK_FORMAT_MAPPING&>(m_mapping).FormatSrgb = VK_FORMAT_UNDEFINED;
++      }
++    }
++#endif
++
+     // Some image formats (i.e. the R32G32B32 ones) are
+     // only supported with linear tiling on most GPUs
+     if (!CheckImageSupport(&imageInfo, VK_IMAGE_TILING_OPTIMAL))
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
 index 391cec8..92684cb 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
