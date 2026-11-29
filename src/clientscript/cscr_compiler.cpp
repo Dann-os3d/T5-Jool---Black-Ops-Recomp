@@ -338,6 +338,18 @@ void __cdecl LinkFile(scriptInstance_t inst, unsigned int filePosId, unsigned in
         }
         else
         {
+#ifdef T5_POSIX
+            // Name the function the link is about to report as unknown: the retail error gives only a code offset.
+            for (unsigned int str = 1; str < 65536; ++str)
+            {
+                if (gScrCompilePub[inst].canonicalStrings[str] == nameId)
+                {
+                    Com_PrintError(23, "Script link: '%s' is called but not defined in any loaded script\n",
+                        SL_ConvertToString(str, inst));
+                    break;
+                }
+            }
+#endif
             LinkThread(inst, threadCountId, &emptyValue, 1);
         }
     }
