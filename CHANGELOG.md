@@ -18,6 +18,7 @@
 - **Mods now load**: the game looked for the converted mod zone in the base game's folder instead of the mod's (mods failed with "Missing game file", or crashed on their weapons)
 - A mod whose zone could not be converted no longer stops the game: the launcher says so and starts the base game
 - Crash when the game stopped with an error while starting
+- Samsung Xclipse GPUs: "Couldn't create a Direct3D device" at start. If the driver refuses the Vulkan device, DXVK now retries with only the extensions it requires
 - Main menu: the in-game touch controls could show up over a menu (the 3D menus leave no key catcher); now only when Mason really walks
 
 ## v0.10-alpha

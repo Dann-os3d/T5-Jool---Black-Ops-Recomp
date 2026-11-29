@@ -16,10 +16,18 @@ index 391cec8..92684cb 100644
        if (!i)
          m_wctx->frameId += 1;
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index 1285c4e..c34341c 100644
+index 1285c4e..33237d3 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
-@@ -432,6 +432,14 @@ namespace dxvk {
+@@ -2,6 +2,7 @@
+ #include <unordered_set>
+ 
+ #include "dxvk_adapter.h"
++#include "../vulkan/vulkan_names.h"
+ #include "dxvk_device.h"
+ #include "dxvk_instance.h"
+ 
+@@ -432,6 +433,14 @@ namespace dxvk {
        enabledFeatures.khrPresentWait.presentWait = VK_FALSE;
      }
  
@@ -34,6 +42,77 @@ index 1285c4e..c34341c 100644
      // Enable descriptor pool overallocation if supported
      enabledFeatures.nvDescriptorPoolOverallocation.descriptorPoolOverallocation =
        m_deviceFeatures.nvDescriptorPoolOverallocation.descriptorPoolOverallocation;
+@@ -510,6 +519,70 @@ namespace dxvk {
+       vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
+     }
+ 
++#ifdef __ANDROID__
++    if (vr != VK_SUCCESS) {
++      // T5Jool: some vendor drivers (Samsung Xclipse) report optional extensions and then refuse a device that
++      // enables them. Retry with only what DXVK requires, dropping every optional extension and its features.
++      Logger::err(str::format("DxvkAdapter: vkCreateDevice failed (", vr, "), retrying without optional extensions"));
++
++      DxvkExt* optional[] = {
++        &devExtensions.amdMemoryOverallocationBehaviour, &devExtensions.amdShaderFragmentMask,
++        &devExtensions.extAttachmentFeedbackLoopLayout, &devExtensions.extConservativeRasterization,
++        &devExtensions.extDepthBiasControl, &devExtensions.extExtendedDynamicState3,
++        &devExtensions.extFragmentShaderInterlock, &devExtensions.extGraphicsPipelineLibrary,
++        &devExtensions.extLineRasterization, &devExtensions.extMemoryPriority,
++        &devExtensions.extNonSeamlessCubeMap, &devExtensions.extPageableDeviceLocalMemory,
++        &devExtensions.extShaderModuleIdentifier, &devExtensions.extSwapchainMaintenance1,
++        &devExtensions.extHdrMetadata, &devExtensions.extTransformFeedback,
++        &devExtensions.khrMaintenance5, &devExtensions.khrPipelineLibrary,
++        &devExtensions.khrPresentId, &devExtensions.khrPresentWait,
++        &devExtensions.nvDescriptorPoolOverallocation, &devExtensions.nvRawAccessChains,
++        &devExtensions.nvxBinaryImport, &devExtensions.nvxImageViewHandle,
++      };
++
++      for (DxvkExt* ext : optional)
++        extensionsEnabled.disableExtension(*ext);
++
++      enabledFeatures.amdShaderFragmentMask = VK_FALSE;
++      enabledFeatures.extAttachmentFeedbackLoopLayout = { };
++      enabledFeatures.extConservativeRasterization = VK_FALSE;
++      enabledFeatures.extDepthBiasControl = { };
++      enabledFeatures.extExtendedDynamicState3 = { };
++      enabledFeatures.extFragmentShaderInterlock = { };
++      enabledFeatures.extGraphicsPipelineLibrary = { };
++      enabledFeatures.extLineRasterization = { };
++      enabledFeatures.extMemoryPriority = { };
++      enabledFeatures.extNonSeamlessCubeMap = { };
++      enabledFeatures.extPageableDeviceLocalMemory = { };
++      enabledFeatures.extShaderModuleIdentifier = { };
++      enabledFeatures.extSwapchainMaintenance1 = { };
++      enabledFeatures.extHdrMetadata = VK_FALSE;
++      enabledFeatures.extTransformFeedback = { };
++      enabledFeatures.khrMaintenance5 = { };
++      enabledFeatures.khrPresentId = { };
++      enabledFeatures.khrPresentWait = { };
++      enabledFeatures.nvDescriptorPoolOverallocation = { };
++      enabledFeatures.nvRawAccessChains = { };
++      enabledFeatures.vk12.bufferDeviceAddress = VK_FALSE;
++      enabledFeatures.core.features.wideLines = VK_FALSE;
++
++      initFeatureChain(enabledFeatures, devExtensions, instance->extensions());
++
++      extensionNameList = extensionsEnabled.toNameList();
++      info.pNext                      = enabledFeatures.core.pNext;
++      info.enabledExtensionCount      = extensionNameList.count();
++      info.ppEnabledExtensionNames    = extensionNameList.names();
++
++      Logger::info("Enabled device extensions (fallback):");
++      this->logNameList(extensionNameList);
++
++      vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
++
++      if (vr != VK_SUCCESS)
++        Logger::err(str::format("DxvkAdapter: vkCreateDevice failed again (", vr, ")"));
++    }
++#endif
++
+     if (vr != VK_SUCCESS)
+       throw DxvkError("DxvkAdapter: Failed to create device");
+     
 diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
 index c58cfcd..588e9d9 100644
 --- a/src/dxvk/dxvk_memory.cpp
@@ -782,7 +861,7 @@ index 4396a6b..66af04f 100644
 +#endif
  #undef SDL_PROC
 diff --git a/src/wsi/sdl2/wsi_window_sdl2.cpp b/src/wsi/sdl2/wsi_window_sdl2.cpp
-index e0c48fd..91e779c 100644
+index e0c48fd..6b6815b 100644
 --- a/src/wsi/sdl2/wsi_window_sdl2.cpp
 +++ b/src/wsi/sdl2/wsi_window_sdl2.cpp
 @@ -10,6 +10,10 @@
