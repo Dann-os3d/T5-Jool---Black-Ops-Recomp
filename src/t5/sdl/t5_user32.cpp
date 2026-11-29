@@ -496,6 +496,10 @@ HWND CreateWindowExA(DWORD exStyle, LPCSTR className, LPCSTR title, DWORD style,
         const char *renderer = getenv("T5_RENDERER");
         const bool gl = renderer && !strcmp(renderer, "gl");
         Uint32 flags = (gl ? 0 : SDL_WINDOW_VULKAN) | SDL_WINDOW_ALLOW_HIGHDPI;
+        // Without a graphics flag SDL makes the window an OpenGL one and puts its own EGL surface on it, and
+        // the renderer's eglCreateWindowSurface then fails (EGL_BAD_ALLOC): the context is ours, not SDL's.
+        if (gl)
+            SDL_SetHint(SDL_HINT_VIDEO_EXTERNAL_CONTEXT, "1");
         flags |= (style & WS_VISIBLE) ? SDL_WINDOW_SHOWN : SDL_WINDOW_HIDDEN;
 #ifdef __ANDROID__
         flags |= SDL_WINDOW_FULLSCREEN;

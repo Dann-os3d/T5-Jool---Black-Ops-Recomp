@@ -225,7 +225,7 @@ static bool initEgl(NWindow *win)
 #endif
     s_surface = eglCreateWindowSurface(s_display, config, win, nullptr);
     if (!s_surface) {
-        printf("[nx-gl] surface creation failed! error: %d\n", eglGetError());
+        printf("[nx-gl] surface creation failed! error: 0x%x\n", eglGetError());
         goto _fail1;
     }
 
