@@ -6472,6 +6472,22 @@ HRESULT IDirect3DSwapChain9::Present(const RECT *, const RECT *, HWND, const voi
             glBlitFramebuffer(0, 0, (GLint)bb->width, (GLint)bb->height, 0, sh, sw, 0,
                               GL_COLOR_BUFFER_BIT, sameSize ? GL_NEAREST : GL_LINEAR);
             blitted = true;
+#ifdef T5_GL_ANDROID
+            // What the frame actually holds, at the summaries: a white or black screen shows here as the
+            // back buffer's own colour (or not), which says whether the draws or the copy to the window fail.
+            if ((s_nSwapPresent % 600) == 1) {
+                const GLint px[5][2] = { { (GLint)bb->width / 2, (GLint)bb->height / 2 }, { 8, 8 },
+                                         { (GLint)bb->width - 8, 8 }, { 8, (GLint)bb->height - 8 },
+                                         { (GLint)bb->width / 2, (GLint)bb->height / 4 } };
+                printf("[t5-gl] present %u back buffer %ux%u pixels:", s_nSwapPresent, bb->width, bb->height);
+                for (auto &p : px) {
+                    GLubyte c[4] = {};
+                    glReadPixels(p[0], p[1], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, c);
+                    printf(" (%d,%d)=%02x%02x%02x%02x", p[0], p[1], c[0], c[1], c[2], c[3]);
+                }
+                printf(" | last Clear 0x%08x flags 0x%x\n", (unsigned)s_lastClearColor, (unsigned)s_lastClearFlags);
+            }
+#endif
         }
         s_boundFbo = ~0u;
     }
