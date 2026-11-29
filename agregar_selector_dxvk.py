@@ -18,12 +18,16 @@ tar propio, con nombres largos GNU y pax), sin dependencias nuevas en Gradle.
 
 Uso:
     python3 agregar_selector_dxvk.py             aplica los cambios
-    python3 agregar_selector_dxvk.py --revertir  restaura los originales (copias .dxvk-bak / .targz-bak)
+    python3 agregar_selector_dxvk.py --revertir  restaura los originales (copias .dxvk-bak / .upgrade-bak)
 
-Funciona en tres casos:
-  * proyecto limpio                      -> aplica el selector de DXVK + soporte .tar.gz
-  * proyecto con el selector ya aplicado -> solo agrega el soporte .tar.gz a LauncherActivity.java
+Funciona sea cual sea el estado del proyecto:
+  * proyecto limpio                      -> aplica el selector de DXVK + .tar.gz + deteccion por contenido
+  * proyecto con el selector ya aplicado -> solo agrega lo que falte en LauncherActivity.java
   * todo ya aplicado                     -> no hace nada
+
+Deteccion por contenido (marca [DXVK-SNIFF]): el tipo de archivo se decide por sus primeros bytes (gzip,
+zip o ELF) y no por el nombre, porque Android renombra las descargas ("dxvk-1.10.3.tar.gz" pasa a
+"dxvk-1_10_3_tar.gz"). Si un archivo trae solo DLL de Windows, la app lo dice claramente.
 
 Es idempotente y atomico: si algun punto de anclaje no se encuentra, no modifica ningun archivo.
 Solo usa la libreria estandar de Python 3.
@@ -33,6 +37,7 @@ from pathlib import Path
 
 MARK = "[DXVK-SELECTOR]"
 MARK_TGZ = "[DXVK-TARGZ]"
+MARK_SNIFF = "[DXVK-SNIFF]"
 JAVA = Path("android/app/src/main/java/com/joolace/t5jool")
 FILES = {
     "settings": JAVA / "T5Settings.java",
@@ -40,7 +45,7 @@ FILES = {
     "launcher": JAVA / "LauncherActivity.java",
 }
 BAK = ".dxvk-bak"
-BAK_TGZ = ".targz-bak"
+BAK_TGZ = ".upgrade-bak"
 
 
 def die(msg):
@@ -613,6 +618,80 @@ def patch_targz(t):
     return t
 
 
+# --------------------------------------------------------------------------------------------
+# Deteccion por contenido + aviso de "solo DLL de Windows" (sobre LauncherActivity.java con .tar.gz)
+# --------------------------------------------------------------------------------------------
+SNIFF_METHODS = r'''    // ------------------------------------------------------------------ tipo por contenido ''' + MARK_SNIFF + r'''
+    /** true si el ultimo archivo/carpeta importado traia d3d9.dll de Windows pero ninguna .so de Android */
+    private boolean mDxvkOnlyWindows;
+
+    /** El contenido manda sobre el nombre: gzip 1f 8b, zip "PK\3\4", ELF 7f "ELF". Si no se reconoce, vale el nombre. */
+    private static int sniffDxvkKind(InputStream in, int fallback) {
+        try {
+            in.mark(8);
+            byte[] m = new byte[4];
+            int n = 0;
+            while (n < 4) {
+                int r = in.read(m, n, 4 - n);
+                if (r < 0)
+                    break;
+                n += r;
+            }
+            in.reset();
+            if (n >= 2 && (m[0] & 0xff) == 0x1f && (m[1] & 0xff) == 0x8b)
+                return DXVK_KIND_TARGZ;
+            if (n >= 4 && m[0] == 'P' && m[1] == 'K' && m[2] == 3 && m[3] == 4)
+                return DXVK_KIND_ZIP;
+            if (n >= 4 && m[0] == 0x7f && m[1] == 'E' && m[2] == 'L' && m[3] == 'F')
+                return DXVK_KIND_SO;
+        } catch (Exception ignored) {
+        }
+        return fallback;
+    }
+
+'''
+
+
+def patch_sniff(t):
+    # Android cambia los puntos por guiones bajos al descargar: dxvk-1.10.3.tar.gz -> dxvk-1_10_3_tar.gz
+    t = edit(t, '        if (l.endsWith(".tar.gz") || l.endsWith(".tgz"))\n',
+             '        if (l.endsWith(".tar.gz") || l.endsWith(".tgz") || l.endsWith("_tar.gz") || l.endsWith("_tgz")) // '
+             + MARK_SNIFF + '\n', "Sniff: nombres con _tar.gz")
+    t = edit(t, "    /** ELF a 64 bit per AArch64: l'unico formato che il gioco puo' caricare */\n",
+             SNIFF_METHODS + "    /** ELF a 64 bit per AArch64: l'unico formato che il gioco puo' caricare */\n", "Sniff: metodos")
+    t = edit(t, "    private String installDxvk(String fileName, InputStream in, int kind) {\n",
+             "    private String installDxvk(String fileName, InputStream rawIn, int kind) {\n"
+             "        InputStream in = new java.io.BufferedInputStream(rawIn, 65536); // " + MARK_SNIFF + "\n"
+             "        kind = sniffDxvkKind(in, kind);\n", "Sniff: installDxvk")
+    t = edit(t, r'"(?i)\\.(tar\\.gz|tgz|so|zip)$"', r'"(?i)[._](tar\\.gz|tgz|so|zip)$"', "Sniff: regex del nombre")
+    # aviso de solo-DLL
+    t = edit(t, "                    String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.US);\n",
+             "                    String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.US);\n"
+             '                    if (base.endsWith(".dll") && base.contains("d3d9")) // ' + MARK_SNIFF + '\n'
+             "                        mDxvkOnlyWindows = true;\n", "Sniff: aviso DLL en tar")
+    t = edit(t, "                        String base = new File(e.getName()).getName().toLowerCase(Locale.US);\n",
+             "                        String base = new File(e.getName()).getName().toLowerCase(Locale.US);\n"
+             '                        if (base.endsWith(".dll") && base.contains("d3d9")) // ' + MARK_SNIFF + '\n'
+             "                            mDxvkOnlyWindows = true;\n", "Sniff: aviso DLL en zip")
+    t = edit(t, "        String fileName = uriDisplayName(uri);\n        String name = null;\n",
+             "        String fileName = uriDisplayName(uri);\n        String name = null;\n"
+             "        mDxvkOnlyWindows = false; // " + MARK_SNIFF + "\n", "Sniff: reset (archivo)")
+    t = edit(t, "        final int[] count = { 0 };\n        final String[] last = { null };\n",
+             "        final int[] count = { 0 };\n        final String[] last = { null };\n"
+             "        mDxvkOnlyWindows = false; // " + MARK_SNIFF + "\n", "Sniff: reset (carpeta)")
+    t = edit(t, 'toast("That is not a valid arm64 DXVK library (libdxvk_d3d9.so, or a .zip / .tar.gz that contains it)");',
+             'toast(mDxvkOnlyWindows\n'
+             '                ? "This archive only has Windows DLLs (d3d9.dll). The game needs an Android arm64 libdxvk_d3d9.so, so official DXVK releases do not work"\n'
+             '                : "That is not a valid arm64 DXVK library (libdxvk_d3d9.so, or a .zip / .tar.gz that contains it)");',
+             "Sniff: mensaje (archivo)")
+    t = edit(t, 'toast("No arm64 DXVK library (.so, .zip or .tar.gz with d3d9 / dxvk in its name) found in that folder");',
+             'toast(mDxvkOnlyWindows\n'
+             '                ? "Found DXVK archives, but they only have Windows DLLs. The game needs an Android arm64 libdxvk_d3d9.so"\n'
+             '                : "No arm64 DXVK library (.so, .zip or .tar.gz with d3d9 / dxvk in its name) found in that folder");',
+             "Sniff: mensaje (carpeta)")
+    return t
+
+
 PATCHERS = {"settings": patch_settings, "game": patch_game, "launcher": patch_launcher}
 
 
@@ -645,16 +724,24 @@ def main():
         die("el proyecto esta a medio parchear (%s ya tiene el selector, otros no). "
             "Ejecuta primero:  python3 agregar_selector_dxvk.py --revertir" % ", ".join(already))
 
-    if already:  # selector ya aplicado
-        if MARK_TGZ in texts["launcher"]:
-            print("El selector de DXVK (con soporte .tar.gz) ya esta aplicado. No hago nada.")
-            return
-        print("El selector de DXVK ya estaba aplicado: agrego solo el soporte .tar.gz.")
-        new = {"launcher": patch_targz(texts["launcher"])}  # si falla, sale sin escribir nada
+    lt = texts["launcher"]
+    if already and MARK_TGZ in lt and MARK_SNIFF in lt:
+        print("El selector de DXVK (con .tar.gz y deteccion por contenido) ya esta aplicado. No hago nada.")
+        return
+    if already:  # selector ya aplicado: se agrega solo lo que falte
+        faltan = []
+        if MARK_TGZ not in lt:
+            lt = patch_targz(lt)
+            faltan.append(".tar.gz")
+        if MARK_SNIFF not in lt:
+            lt = patch_sniff(lt)  # si algo falla, sale sin escribir nada
+            faltan.append("deteccion por contenido")
+        print("El selector de DXVK ya estaba aplicado: agrego solo " + " + ".join(faltan) + ".")
+        new = {"launcher": lt}
         baksuffix = BAK_TGZ
-    else:  # proyecto limpio: selector + .tar.gz
+    else:  # proyecto limpio: todo
         new = {k: PATCHERS[k](t) for k, t in texts.items()}
-        new["launcher"] = patch_targz(new["launcher"])
+        new["launcher"] = patch_sniff(patch_targz(new["launcher"]))
         baksuffix = BAK
 
     for k, text in new.items():
