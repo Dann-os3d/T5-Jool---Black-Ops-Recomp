@@ -61,6 +61,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.zip.GZIPInputStream; // [DXVK-TARGZ]
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -1134,8 +1135,8 @@ public class LauncherActivity extends Activity {
             List<String> names = dxvkNames();
             mSettings.dxvk = which == 0 || which > names.size() ? "" : names.get(which - 1);
         });
-        card("Import DXVK (file)", "A libdxvk_d3d9.so, or a .zip that contains it", null, chevron(), v -> importDxvkFile());
-        card("Import DXVK (folder)", "Imports every DXVK .so / .zip found in the folder", null, chevron(), v -> importDxvkFolder());
+        card("Import DXVK (file)", "A libdxvk_d3d9.so, or a .zip / .tar.gz that contains it", null, chevron(), v -> importDxvkFile());
+        card("Import DXVK (folder)", "Imports every DXVK .so / .zip / .tar.gz found in the folder", null, chevron(), v -> importDxvkFolder());
         if (!mSettings.dxvk.isEmpty())
             card("Delete selected DXVK", null, mSettings.dxvk, chevron(), v -> deleteDxvk());
     }
@@ -2192,6 +2193,139 @@ public class LauncherActivity extends Activity {
         showSettings();
     }
 
+    // ------------------------------------------------------------------ DXVK en .tar.gz / .tgz [DXVK-TARGZ]
+    private static final int DXVK_KIND_SO = 0;
+    private static final int DXVK_KIND_ZIP = 1;
+    private static final int DXVK_KIND_TARGZ = 2;
+
+    private static int dxvkKind(String fileName) {
+        String l = fileName.toLowerCase(Locale.US);
+        if (l.endsWith(".zip"))
+            return DXVK_KIND_ZIP;
+        if (l.endsWith(".tar.gz") || l.endsWith(".tgz"))
+            return DXVK_KIND_TARGZ;
+        return DXVK_KIND_SO;
+    }
+
+    /** lee exactamente len bytes; false si el flujo termina antes */
+    private static boolean readFully(InputStream in, byte[] b, int len) throws java.io.IOException {
+        int off = 0;
+        while (off < len) {
+            int n = in.read(b, off, len - off);
+            if (n < 0)
+                return false;
+            off += n;
+        }
+        return true;
+    }
+
+    private static boolean skipFully(InputStream in, long n) throws java.io.IOException {
+        while (n > 0) {
+            long s = in.skip(n);
+            if (s <= 0) {
+                if (in.read() < 0)
+                    return false;
+                s = 1;
+            }
+            n -= s;
+        }
+        return true;
+    }
+
+    private static String tarString(byte[] b, int off, int len) {
+        int end = off;
+        while (end < off + len && b[end] != 0)
+            end++;
+        return new String(b, off, end - off, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static long tarOctal(byte[] b, int off, int len) {
+        if ((b[off] & 0x80) != 0) { // formato GNU base-256 (archivos enormes)
+            long v = b[off] & 0x7f;
+            for (int i = 1; i < len; i++)
+                v = (v << 8) | (b[off + i] & 0xff);
+            return v;
+        }
+        String s = tarString(b, off, len).trim();
+        if (s.isEmpty())
+            return 0;
+        try {
+            return Long.parseLong(s, 8);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Recorre un .tar.gz y copia a `lib` el primer archivo regular *.so cuyo nombre contenga d3d9 o dxvk.
+     * Lector tar propio (sin librerias): soporta ustar (prefijo), nombres largos GNU ('L') y pax ('x').
+     */
+    private boolean extractDxvkFromTarGz(InputStream in, File lib) {
+        try (GZIPInputStream gz = new GZIPInputStream(new java.io.BufferedInputStream(in, 65536))) {
+            byte[] h = new byte[512];
+            String nextName = null; // nombre largo (GNU 'L' o pax 'path') de la entrada siguiente
+            while (readFully(gz, h, 512)) {
+                boolean empty = true;
+                for (int i = 0; i < 512 && empty; i++)
+                    empty = h[i] == 0;
+                if (empty)
+                    break;
+                long size = tarOctal(h, 124, 12);
+                if (size < 0)
+                    return false;
+                char type = (char) (h[156] & 0xff);
+                String name = tarString(h, 0, 100);
+                // el prefijo solo existe en POSIX ustar ("ustar\0" + version "00"); en GNU viejo esos bytes son otra cosa
+                if ("ustar".equals(tarString(h, 257, 5)) && h[263] == '0' && h[264] == '0' && h[345] != 0)
+                    name = tarString(h, 345, 155) + "/" + name;
+                long padded = (size + 511) & ~511L;
+                if (type == 'L' || type == 'x' || type == 'g') {
+                    if (size > 65536)
+                        return false;
+                    byte[] meta = new byte[(int) size];
+                    if (!readFully(gz, meta, meta.length) || !skipFully(gz, padded - size))
+                        return false;
+                    if (type == 'L') {
+                        nextName = tarString(meta, 0, meta.length);
+                    } else if (type == 'x') {
+                        for (String line : new String(meta, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                            int sp = line.indexOf(' ');
+                            if (sp > 0 && line.startsWith("path=", sp + 1))
+                                nextName = line.substring(sp + 6);
+                        }
+                    }
+                    continue;
+                }
+                if (nextName != null) {
+                    name = nextName;
+                    nextName = null;
+                }
+                if (type == '0' || type == 0) { // archivo regular
+                    String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.US);
+                    if (size > 0 && base.endsWith(".so") && (base.contains("d3d9") || base.contains("dxvk"))) {
+                        try (OutputStream os = new FileOutputStream(lib)) {
+                            byte[] buf = new byte[65536];
+                            long left = size;
+                            while (left > 0) {
+                                int n = gz.read(buf, 0, (int) Math.min(buf.length, left));
+                                if (n < 0)
+                                    return false;
+                                os.write(buf, 0, n);
+                                left -= n;
+                            }
+                        }
+                        return true;
+                    }
+                }
+                if (!skipFully(gz, padded))
+                    return false;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return false;
+    }
+
     /** nome visibile di un documento scelto dal selettore di file */
     private String uriDisplayName(Uri uri) {
         try (android.database.Cursor c = getContentResolver().query(uri,
@@ -2220,8 +2354,8 @@ public class LauncherActivity extends Activity {
      * Copia una libreria DXVK in files/dxvk/<nome>/libdxvk_d3d9.so (o la estrae da uno zip) e controlla che sia
      * una .so arm64. Ritorna il nome della voce creata, o null senza lasciare nulla su disco.
      */
-    private String installDxvk(String fileName, InputStream in, boolean isZip) {
-        String safe = fileName.replaceAll("(?i)\\.(so|zip)$", "").replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+    private String installDxvk(String fileName, InputStream in, int kind) {
+        String safe = fileName.replaceAll("(?i)\\.(tar\\.gz|tgz|so|zip)$", "").replaceAll("[^A-Za-z0-9._ -]", "_").trim();
         if (safe.isEmpty() || safe.equalsIgnoreCase("libdxvk_d3d9"))
             safe = "dxvk-" + stamp();
         String name = safe;
@@ -2231,7 +2365,12 @@ public class LauncherActivity extends Activity {
         dir.mkdirs();
         File lib = new File(dir, T5Settings.DXVK_LIB);
         try {
-            if (isZip) {
+            if (kind == DXVK_KIND_TARGZ) { // [DXVK-TARGZ]
+                if (!extractDxvkFromTarGz(in, lib)) {
+                    deleteTree(dir);
+                    return null;
+                }
+            } else if (kind == DXVK_KIND_ZIP) {
                 boolean found = false;
                 try (ZipInputStream zis = new ZipInputStream(in)) {
                     ZipEntry e;
@@ -2272,13 +2411,13 @@ public class LauncherActivity extends Activity {
         String fileName = uriDisplayName(uri);
         String name = null;
         try (InputStream in = getContentResolver().openInputStream(uri)) {
-            name = installDxvk(fileName, in, fileName.toLowerCase(Locale.US).endsWith(".zip"));
+            name = installDxvk(fileName, in, dxvkKind(fileName));
         } catch (Exception e) {
             toast("Import failed: " + e.getMessage());
             return;
         }
         if (name == null) {
-            toast("That is not a valid arm64 DXVK library (libdxvk_d3d9.so, or a .zip that contains it)");
+            toast("That is not a valid arm64 DXVK library (libdxvk_d3d9.so, or a .zip / .tar.gz that contains it)");
             return;
         }
         mSettings.dxvk = name;
@@ -2322,7 +2461,7 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (count[0] == 0) {
-            toast("No arm64 DXVK library (.so or .zip with d3d9 / dxvk in its name) found in that folder");
+            toast("No arm64 DXVK library (.so, .zip or .tar.gz with d3d9 / dxvk in its name) found in that folder");
             return;
         }
         mSettings.dxvk = last[0];
@@ -2351,14 +2490,14 @@ public class LauncherActivity extends Activity {
                     scanDxvkFolder(tree, it[0], it[1], depth + 1, count, last);
                 continue;
             }
-            boolean zip = lower.endsWith(".zip");
-            if (!(zip || lower.endsWith(".so")) || !(lower.contains("d3d9") || lower.contains("dxvk")))
+            int kind = dxvkKind(lower); // [DXVK-TARGZ]
+            if (!(kind != DXVK_KIND_SO || lower.endsWith(".so")) || !(lower.contains("d3d9") || lower.contains("dxvk")))
                 continue;
             // un libdxvk_d3d9.so dentro una cartella "dxvk-2.7": la voce si chiama come la cartella
             String base = lower.equals(T5Settings.DXVK_LIB) && !folderName.isEmpty() ? folderName : it[1];
             Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, it[0]);
             try (InputStream in = getContentResolver().openInputStream(doc)) {
-                String name = installDxvk(base, in, zip);
+                String name = installDxvk(base, in, kind);
                 if (name != null) {
                     count[0]++;
                     last[0] = name;
