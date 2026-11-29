@@ -5,25 +5,34 @@ agregar_selector_dxvk.py  -  poner en la CARPETA RAIZ del proyecto (junto a CMak
 
 Agrega al launcher de T5Jool, dentro de Settings > graficos, una seccion "DXVK" con:
   * "DXVK version"            submenu para elegir entre el DXVK incluido y los que importaste
-  * "Import DXVK (file)"      importa un libdxvk_d3d9.so (arm64) o un .zip que lo contenga
-  * "Import DXVK (folder)"    busca en una carpeta (hasta 3 niveles) y importa todos los .so/.zip de DXVK
+  * "Import DXVK (file)"      importa un libdxvk_d3d9.so (arm64), o un .zip / .tar.gz / .tgz que lo contenga
+  * "Import DXVK (folder)"    busca en una carpeta (hasta 3 niveles) y importa todos los .so/.zip/.tar.gz de DXVK
   * "Delete selected DXVK"    borra el DXVK importado que esta seleccionado
 
 Como funciona: cada DXVK importado se guarda en  files/dxvk/<nombre>/libdxvk_d3d9.so  (memoria privada
 de la app). Al iniciar el juego, GameActivity carga primero ese .so; como libmain.so depende de
 "libdxvk_d3d9.so", el linker de Android reutiliza la ya cargada en vez de la del APK.
 
+Soporte .tar.gz / .tgz (marca [DXVK-TARGZ]): el tar se lee en Java puro (GZIPInputStream + lector
+tar propio, con nombres largos GNU y pax), sin dependencias nuevas en Gradle.
+
 Uso:
     python3 agregar_selector_dxvk.py             aplica los cambios
-    python3 agregar_selector_dxvk.py --revertir  restaura los originales (copias .dxvk-bak)
+    python3 agregar_selector_dxvk.py --revertir  restaura los originales (copias .dxvk-bak / .targz-bak)
 
-Es idempotente (si ya esta aplicado no hace nada) y atomico: si algun punto de anclaje no se
-encuentra, no modifica ningun archivo. Solo usa la libreria estandar de Python 3.
+Funciona en tres casos:
+  * proyecto limpio                      -> aplica el selector de DXVK + soporte .tar.gz
+  * proyecto con el selector ya aplicado -> solo agrega el soporte .tar.gz a LauncherActivity.java
+  * todo ya aplicado                     -> no hace nada
+
+Es idempotente y atomico: si algun punto de anclaje no se encuentra, no modifica ningun archivo.
+Solo usa la libreria estandar de Python 3.
 """
 import sys
 from pathlib import Path
 
 MARK = "[DXVK-SELECTOR]"
+MARK_TGZ = "[DXVK-TARGZ]"
 JAVA = Path("android/app/src/main/java/com/joolace/t5jool")
 FILES = {
     "settings": JAVA / "T5Settings.java",
@@ -31,6 +40,7 @@ FILES = {
     "launcher": JAVA / "LauncherActivity.java",
 }
 BAK = ".dxvk-bak"
+BAK_TGZ = ".targz-bak"
 
 
 def die(msg):
@@ -423,6 +433,186 @@ def patch_launcher(t):
     return t
 
 
+# --------------------------------------------------------------------------------------------
+# Soporte .tar.gz / .tgz (se aplica sobre LauncherActivity.java ya con el selector)
+# --------------------------------------------------------------------------------------------
+TGZ_METHODS = r'''    // ------------------------------------------------------------------ DXVK en .tar.gz / .tgz ''' + MARK_TGZ + r'''
+    private static final int DXVK_KIND_SO = 0;
+    private static final int DXVK_KIND_ZIP = 1;
+    private static final int DXVK_KIND_TARGZ = 2;
+
+    private static int dxvkKind(String fileName) {
+        String l = fileName.toLowerCase(Locale.US);
+        if (l.endsWith(".zip"))
+            return DXVK_KIND_ZIP;
+        if (l.endsWith(".tar.gz") || l.endsWith(".tgz"))
+            return DXVK_KIND_TARGZ;
+        return DXVK_KIND_SO;
+    }
+
+    /** lee exactamente len bytes; false si el flujo termina antes */
+    private static boolean readFully(InputStream in, byte[] b, int len) throws java.io.IOException {
+        int off = 0;
+        while (off < len) {
+            int n = in.read(b, off, len - off);
+            if (n < 0)
+                return false;
+            off += n;
+        }
+        return true;
+    }
+
+    private static boolean skipFully(InputStream in, long n) throws java.io.IOException {
+        while (n > 0) {
+            long s = in.skip(n);
+            if (s <= 0) {
+                if (in.read() < 0)
+                    return false;
+                s = 1;
+            }
+            n -= s;
+        }
+        return true;
+    }
+
+    private static String tarString(byte[] b, int off, int len) {
+        int end = off;
+        while (end < off + len && b[end] != 0)
+            end++;
+        return new String(b, off, end - off, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static long tarOctal(byte[] b, int off, int len) {
+        if ((b[off] & 0x80) != 0) { // formato GNU base-256 (archivos enormes)
+            long v = b[off] & 0x7f;
+            for (int i = 1; i < len; i++)
+                v = (v << 8) | (b[off + i] & 0xff);
+            return v;
+        }
+        String s = tarString(b, off, len).trim();
+        if (s.isEmpty())
+            return 0;
+        try {
+            return Long.parseLong(s, 8);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Recorre un .tar.gz y copia a `lib` el primer archivo regular *.so cuyo nombre contenga d3d9 o dxvk.
+     * Lector tar propio (sin librerias): soporta ustar (prefijo), nombres largos GNU ('L') y pax ('x').
+     */
+    private boolean extractDxvkFromTarGz(InputStream in, File lib) {
+        try (GZIPInputStream gz = new GZIPInputStream(new java.io.BufferedInputStream(in, 65536))) {
+            byte[] h = new byte[512];
+            String nextName = null; // nombre largo (GNU 'L' o pax 'path') de la entrada siguiente
+            while (readFully(gz, h, 512)) {
+                boolean empty = true;
+                for (int i = 0; i < 512 && empty; i++)
+                    empty = h[i] == 0;
+                if (empty)
+                    break;
+                long size = tarOctal(h, 124, 12);
+                if (size < 0)
+                    return false;
+                char type = (char) (h[156] & 0xff);
+                String name = tarString(h, 0, 100);
+                // el prefijo solo existe en POSIX ustar ("ustar\0" + version "00"); en GNU viejo esos bytes son otra cosa
+                if ("ustar".equals(tarString(h, 257, 5)) && h[263] == '0' && h[264] == '0' && h[345] != 0)
+                    name = tarString(h, 345, 155) + "/" + name;
+                long padded = (size + 511) & ~511L;
+                if (type == 'L' || type == 'x' || type == 'g') {
+                    if (size > 65536)
+                        return false;
+                    byte[] meta = new byte[(int) size];
+                    if (!readFully(gz, meta, meta.length) || !skipFully(gz, padded - size))
+                        return false;
+                    if (type == 'L') {
+                        nextName = tarString(meta, 0, meta.length);
+                    } else if (type == 'x') {
+                        for (String line : new String(meta, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                            int sp = line.indexOf(' ');
+                            if (sp > 0 && line.startsWith("path=", sp + 1))
+                                nextName = line.substring(sp + 6);
+                        }
+                    }
+                    continue;
+                }
+                if (nextName != null) {
+                    name = nextName;
+                    nextName = null;
+                }
+                if (type == '0' || type == 0) { // archivo regular
+                    String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.US);
+                    if (size > 0 && base.endsWith(".so") && (base.contains("d3d9") || base.contains("dxvk"))) {
+                        try (OutputStream os = new FileOutputStream(lib)) {
+                            byte[] buf = new byte[65536];
+                            long left = size;
+                            while (left > 0) {
+                                int n = gz.read(buf, 0, (int) Math.min(buf.length, left));
+                                if (n < 0)
+                                    return false;
+                                os.write(buf, 0, n);
+                                left -= n;
+                            }
+                        }
+                        return true;
+                    }
+                }
+                if (!skipFully(gz, padded))
+                    return false;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return false;
+    }
+
+'''
+
+
+def patch_targz(t):
+    t = edit(t, "import java.util.zip.ZipEntry;\n",
+             "import java.util.zip.GZIPInputStream; // " + MARK_TGZ + "\nimport java.util.zip.ZipEntry;\n",
+             "TarGz: import GZIPInputStream")
+    # textos de la interfaz
+    t = edit(t, '"A libdxvk_d3d9.so, or a .zip that contains it"',
+             '"A libdxvk_d3d9.so, or a .zip / .tar.gz that contains it"', "TarGz: texto del boton (archivo)")
+    t = edit(t, '"Imports every DXVK .so / .zip found in the folder"',
+             '"Imports every DXVK .so / .zip / .tar.gz found in the folder"', "TarGz: texto del boton (carpeta)")
+    t = edit(t, "(libdxvk_d3d9.so, or a .zip that contains it)",
+             "(libdxvk_d3d9.so, or a .zip / .tar.gz that contains it)", "TarGz: toast de error")
+    t = edit(t, "(.so or .zip with d3d9 / dxvk in its name)",
+             "(.so, .zip or .tar.gz with d3d9 / dxvk in its name)", "TarGz: toast de carpeta vacia")
+    # installDxvk: boolean isZip -> int kind
+    t = edit(t, "private String installDxvk(String fileName, InputStream in, boolean isZip) {",
+             "private String installDxvk(String fileName, InputStream in, int kind) {", "TarGz: firma de installDxvk")
+    t = edit(t, r'"(?i)\\.(so|zip)$"', r'"(?i)\\.(tar\\.gz|tgz|so|zip)$"', "TarGz: regex del nombre")
+    t = edit(t, "            if (isZip) {\n",
+             "            if (kind == DXVK_KIND_TARGZ) { // " + MARK_TGZ + "\n"
+             "                if (!extractDxvkFromTarGz(in, lib)) {\n"
+             "                    deleteTree(dir);\n"
+             "                    return null;\n"
+             "                }\n"
+             "            } else if (kind == DXVK_KIND_ZIP) {\n", "TarGz: rama tar.gz en installDxvk")
+    # importar un archivo
+    t = edit(t, 'installDxvk(fileName, in, fileName.toLowerCase(Locale.US).endsWith(".zip"))',
+             "installDxvk(fileName, in, dxvkKind(fileName))", "TarGz: tipo en importDxvkFromUri")
+    # importar carpeta
+    t = edit(t,
+             '            boolean zip = lower.endsWith(".zip");\n'
+             '            if (!(zip || lower.endsWith(".so")) || !(lower.contains("d3d9") || lower.contains("dxvk")))\n',
+             '            int kind = dxvkKind(lower); // ' + MARK_TGZ + '\n'
+             '            if (!(kind != DXVK_KIND_SO || lower.endsWith(".so")) || !(lower.contains("d3d9") || lower.contains("dxvk")))\n',
+             "TarGz: filtro en scanDxvkFolder")
+    t = edit(t, "installDxvk(base, in, zip)", "installDxvk(base, in, kind)", "TarGz: tipo en scanDxvkFolder")
+    # metodos nuevos
+    t = edit(t, "    /** nome visibile di un documento scelto dal selettore di file */\n",
+             TGZ_METHODS + "    /** nome visibile di un documento scelto dal selettore di file */\n", "TarGz: metodos")
+    return t
+
+
 PATCHERS = {"settings": patch_settings, "game": patch_game, "launcher": patch_launcher}
 
 
@@ -437,37 +627,48 @@ def main():
     if "--revertir" in sys.argv:
         restored = 0
         for p in paths.values():
-            bak = p.with_name(p.name + BAK)
-            if bak.is_file():
-                p.write_bytes(bak.read_bytes())
-                bak.unlink()
+            bak = p.with_name(p.name + BAK)          # original sin nada del selector
+            tbak = p.with_name(p.name + BAK_TGZ)     # selector sin .tar.gz
+            src = bak if bak.is_file() else tbak if tbak.is_file() else None
+            if src is not None:
+                p.write_bytes(src.read_bytes())
                 restored += 1
+            for b in (bak, tbak):
+                if b.is_file():
+                    b.unlink()
         print("Revertido: %d archivo(s) restaurado(s)." % restored)
         return
 
     texts = {k: p.read_text(encoding="utf-8") for k, p in paths.items()}
     already = [k for k, t in texts.items() if MARK in t]
-    if len(already) == len(texts):
-        print("El selector de DXVK ya esta aplicado. No hago nada.")
-        return
-    if already:
+    if already and len(already) != len(texts):
         die("el proyecto esta a medio parchear (%s ya tiene el selector, otros no). "
             "Ejecuta primero:  python3 agregar_selector_dxvk.py --revertir" % ", ".join(already))
 
-    new = {k: PATCHERS[k](t) for k, t in texts.items()}  # si algo falla, aqui sale sin escribir nada
+    if already:  # selector ya aplicado
+        if MARK_TGZ in texts["launcher"]:
+            print("El selector de DXVK (con soporte .tar.gz) ya esta aplicado. No hago nada.")
+            return
+        print("El selector de DXVK ya estaba aplicado: agrego solo el soporte .tar.gz.")
+        new = {"launcher": patch_targz(texts["launcher"])}  # si falla, sale sin escribir nada
+        baksuffix = BAK_TGZ
+    else:  # proyecto limpio: selector + .tar.gz
+        new = {k: PATCHERS[k](t) for k, t in texts.items()}
+        new["launcher"] = patch_targz(new["launcher"])
+        baksuffix = BAK
 
-    for k, p in paths.items():
-        bak = p.with_name(p.name + BAK)
+    for k, text in new.items():
+        p = paths[k]
+        bak = p.with_name(p.name + baksuffix)
         if not bak.exists():
             bak.write_bytes(p.read_bytes())
         with open(p, "w", encoding="utf-8", newline="") as fh:
-            fh.write(new[k])
+            fh.write(text)
         print("  modificado: %s" % p.relative_to(root))
 
-    print("\nListo. En la app: Settings > graficos > seccion DXVK.")
-    print("Copias de seguridad: *%s (para deshacer: --revertir)." % BAK)
+    print("\nListo. En la app: Settings > graficos > seccion DXVK (acepta .so, .zip, .tar.gz y .tgz).")
+    print("Copias de seguridad: *%s (para deshacer: --revertir)." % baksuffix)
     print("Siguiente paso: ./iniciar_workflow.sh para compilar el APK en GitHub Actions.")
-
 
 if __name__ == "__main__":
     main()
