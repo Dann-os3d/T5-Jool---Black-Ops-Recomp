@@ -1188,7 +1188,7 @@ HINSTANCE ShellExecuteA(HWND, LPCSTR, LPCSTR file, LPCSTR, LPCSTR, int)
 #include <SDL_syswm.h>
 #include <android/native_window.h>
 // For the OpenGL ES renderer (nx_gl_platform.h): the game window as the NDK sees it.
-ANativeWindow *nwindowGetDefault(void)
+ANativeWindow *t5gl_NativeWindow(void)
 {
     SDL_Window *win = nullptr;
     {

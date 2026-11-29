@@ -3959,7 +3959,11 @@ static void nxForgetPrograms(const NxShader *s, bool lastOfItsGlsl)
 enum { NX_WARM_LOADING_MS = 120 };
 static const char NX_PROGRAM_PAIRS_FILE[] = "shadercache/pairs.txt";
 
+#ifdef T5_GL_ANDROID
+extern volatile bool g_nxLoadingHint;   // d3d9_bridge.cpp owns it on Android
+#else
 volatile bool g_nxLoadingHint;   // SCR_UpdateFrame: the client is not active
+#endif
 
 static std::mutex s_shaderRegLock;
 // Every live translated shader by its glslHash, per stage (vertex, pixel).
@@ -6182,6 +6186,7 @@ static bool nxGpuScopeReady(void)
     return s_gpuScopeState > 0;
 }
 
+#ifndef T5_GL_ANDROID   // on Android the bridge has these (they do nothing without DXVK)
 void NxProf_GpuBegin(int scope)
 {
     if (!nxGpuScopeReady() || s_gpuScopeDepth >= NX_GPU_SCOPE_DEPTH)
@@ -6215,6 +6220,7 @@ void NxProf_GpuEnd(int scope)
     f.pairEnd[f.pairs] = (unsigned char)end;
     ++f.pairs;
 }
+#endif
 
 // After each swap: the frame just issued waits to be read; the oldest one is
 // read if its queries are done, and dropped if not.

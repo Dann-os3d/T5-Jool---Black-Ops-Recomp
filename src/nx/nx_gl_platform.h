@@ -53,7 +53,9 @@ static inline void svcSleepThread(s64 ns)
 
 // The window: the game's SDL window, as the NDK sees it (t5_user32.cpp creates it).
 typedef ANativeWindow NWindow;
-NWindow *nwindowGetDefault(void);
+// t5_main.cpp already has a nwindowGetDefault for DXVK (the SDL window): this one is the ANativeWindow
+NWindow *t5gl_NativeWindow(void);
+#define nwindowGetDefault t5gl_NativeWindow
 static inline bool nwindowIsValid(NWindow *win) { return win != nullptr; }
 static inline Result nwindowGetDimensions(NWindow *win, u32 *w, u32 *h)
 {
