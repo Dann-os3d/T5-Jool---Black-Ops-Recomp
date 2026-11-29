@@ -1,0 +1,101 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      generic_cpu:
+        description: "APK arm64 generico (sin optimizar para ARMv8.2)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # el setup descarga su propio SDK/NDK: se borran los preinstalados para tener disco de sobra
+      - name: Liberar espacio en disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Herramientas del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git curl unzip meson ninja-build pkg-config python3 make glslang-tools
+
+      # SDK, NDK, SDL2, DXVK, libadrenotools, FFmpeg y lsfg-vk (~40 min la primera vez, despues sale de la cache)
+      - name: Cache de dependencias
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/t5jool-android/sdk
+            ~/t5jool-android/prefix
+            ~/t5jool-android/prefix-t5
+            ~/t5jool-android/src
+          key: t5jool-deps-v1-${{ hashFiles('tools/android/setup.sh', 'tools/t5/build_android.sh', 'android/patches/dxvk-android.patch') }}
+          restore-keys: |
+            t5jool-deps-v1-
+
+      - name: Preparar dependencias
+        run: |
+          chmod +x tools/android/*.sh tools/t5/*.sh
+          tools/android/setup.sh
+
+      # se guarda ya, para que un fallo posterior del motor no obligue a repetir el setup
+      - name: Guardar cache de dependencias
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/t5jool-android/sdk
+            ~/t5jool-android/prefix
+            ~/t5jool-android/prefix-t5
+            ~/t5jool-android/src
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      # firma estable opcional (secretos T5_KEYSTORE_B64 y T5_KEYSTORE_PASSWORD); sin ellos, clave de depuracion
+      - name: Clave de firma (opcional)
+        env:
+          KS_B64: ${{ secrets.T5_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.T5_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            mkdir -p ~/.t5jool
+            echo "$KS_B64" | base64 -d > ~/.t5jool/t5jool-release.jks
+            echo "T5_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "Firmando con la clave de release de los secretos."
+          else
+            echo "Sin secretos de firma: el APK se firma con la clave de depuracion."
+          fi
+
+      - name: Compilar el APK
+        env:
+          GENERIC_CPU: ${{ inputs.generic_cpu }}
+        run: |
+          if [ "$GENERIC_CPU" = "true" ]; then export T5_ARMV80=1; fi
+          tools/t5/build_android.sh
+          ls -la out/
+
+      - name: Subir el APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: T5Jool-APK
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 14
