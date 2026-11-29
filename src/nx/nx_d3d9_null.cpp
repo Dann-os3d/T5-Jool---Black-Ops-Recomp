@@ -1109,6 +1109,43 @@ static ULONG nxRelease(void *self)
     return (ULONG)r;
 }
 
+#ifdef T5_GL_ANDROID
+// T5Jool: on Android the engine also frees images and buffers on the main thread (level changes, the
+// database thread's unloads). Only the context's thread may delete GL names, so the others queue them
+// and the owner deletes them at the next Present, instead of leaking them.
+enum { NX_DEFER_TEXTURE, NX_DEFER_BUFFER, NX_DEFER_SHADER };
+static std::mutex s_deferLock;
+static std::vector<std::pair<int, GLuint>> s_deferred;
+static bool nxGlOwnsContext(void)
+{
+    return s_glReady && Sys_GetCurrentThreadId() == s_glThreadId;
+}
+static void nxGlDelete(int kind, GLuint *name)
+{
+    if (!*name || !s_glReady)
+        return;
+    if (nxGlOwnsContext()) {
+        if (kind == NX_DEFER_TEXTURE) nxDeleteTexture(name);
+        else if (kind == NX_DEFER_BUFFER) nxDeleteBuffer(name);
+        else glDeleteShader(*name);
+    } else {
+        std::lock_guard<std::mutex> lock(s_deferLock);
+        s_deferred.emplace_back(kind, *name);
+    }
+    *name = 0;
+}
+static void nxGlFlushDeferred(void)
+{
+    std::vector<std::pair<int, GLuint>> todo;
+    {
+        std::lock_guard<std::mutex> lock(s_deferLock);
+        todo.swap(s_deferred);
+    }
+    for (auto &d : todo)
+        nxGlDelete(d.first, &d.second);
+}
+#endif
+
 static void nxDestroy(NxD3DObject *o)
 {
     switch ((int)o->type) {
@@ -1119,8 +1156,12 @@ static void nxDestroy(NxD3DObject *o)
         if (s->owner)
             break;
         nxForgetSurface(s);
+#ifdef T5_GL_ANDROID
+        nxGlDelete(NX_DEFER_TEXTURE, &s->glName);
+#else
         if (s->glName && s_glReady && nxGlAcquire())
             nxDeleteTexture(&s->glName);
+#endif
         free(s->bits);
         free(s);
         break;
@@ -1147,6 +1188,12 @@ static void nxDestroy(NxD3DObject *o)
         }
         // Same rule as the buffers below: only the thread that owns the
         // context may delete a GL name, and a leak beats a lost context.
+#ifdef T5_GL_ANDROID
+        for (GLuint &copy : t->glRing)
+            if (copy && copy != t->glName)
+                nxGlDelete(NX_DEFER_TEXTURE, &copy);
+        nxGlDelete(NX_DEFER_TEXTURE, &t->glName);
+#else
         if ((t->glName || t->glRing[0]) && s_glReady && nxGlAcquire()) {
             for (GLuint &copy : t->glRing)
                 if (copy && copy != t->glName)
@@ -1155,6 +1202,7 @@ static void nxDestroy(NxD3DObject *o)
                 nxDeleteTexture(&t->glName);
             t->glName = 0;
         }
+#endif
         for (UINT i = 0; i < n; ++i)
             free(t->levelBits[i]);
         if (t->surfaces) {
@@ -1178,8 +1226,13 @@ static void nxDestroy(NxD3DObject *o)
         // which is the lesser of the two outcomes.
         if (b->ring)
             nxGlReleaseRing(b);
+#ifdef T5_GL_ANDROID
+        else
+            nxGlDelete(NX_DEFER_BUFFER, &b->glName);
+#else
         else if (b->glName && s_glReady && nxGlAcquire())
             nxDeleteBuffer(&b->glName);
+#endif
         free(b->bits);
         free(b);
         break;
@@ -1189,8 +1242,12 @@ static void nxDestroy(NxD3DObject *o)
         NxShader *sh = (NxShader *)o;
         bool last = nxShaderUnregister(sh);
         nxForgetShader(sh, last);   // unbinds it; the last of its GLSL drops its programs
+#ifdef T5_GL_ANDROID
+        nxGlDelete(NX_DEFER_SHADER, &sh->glName);
+#else
         if (sh->glName && s_glReady && nxGlAcquire())
             glDeleteShader(sh->glName);
+#endif
         free(sh->glsl);
         free(sh->tokens);
         free(sh);
@@ -1911,7 +1968,12 @@ static void nxFrameAccumulate(const NxBuffer *ib, UINT idxSize, UINT startIndex,
 // identity for the modulate a texture will bring next, so that fallback keeps
 // working unchanged once sampling lands.
 static const char *s_vsSrc =
+#ifdef T5_GL_ANDROID
+    "#version 300 es\n"
+    "precision highp float;\n"
+#else
     "#version 330 core\n"
+#endif
     "layout(location = 0) in vec4 nxPos;\n"
     "layout(location = 1) in vec4 nxColor;\n"
     "layout(location = 2) in vec2 nxTexCoord;\n"
@@ -1934,7 +1996,12 @@ static const char *s_vsSrc =
 // letter. With s_whiteTex bound the product is the vertex colour, so an
 // untextured draw is unchanged.
 static const char *s_fsSrc =
+#ifdef T5_GL_ANDROID
+    "#version 300 es\n"
+    "precision mediump float;\n"
+#else
     "#version 330 core\n"
+#endif
     "in vec4 vColor;\n"
     "in vec2 vTexCoord;\n"
     "uniform sampler2D nxTex;\n"
@@ -6405,6 +6472,9 @@ HRESULT IDirect3DSwapChain9::Present(const RECT *, const RECT *, HWND, const voi
         printf("[nx-gl] swap interval %d\n", s_vsyncApplied);
     }
     nxGlGpuTimerEnd();
+#ifdef T5_GL_ANDROID
+    nxGlFlushDeferred();
+#endif
     EGLBoolean swapped;
     {
         NxProfScope prof(NXP_SWAP);
