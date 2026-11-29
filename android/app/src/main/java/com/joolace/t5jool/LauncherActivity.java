@@ -440,9 +440,11 @@ public class LauncherActivity extends Activity {
         s.append(w).append(" x ").append(h).append("  -  ");
         s.append(mSettings.fps == 0 ? "Unlimited FPS" : mSettings.fps + " FPS");
         s.append("  -  ").append(T5Settings.QUALITY_LABELS[Math.max(0, Math.min(3, mSettings.quality))]).append(" quality");
-        if (mSettings.postAa == 1)
+        if (mSettings.renderer == 1)
+            s.append("  -  OpenGL ES");
+        else if (mSettings.postAa == 1)
             s.append("  -  FXAA");
-        if (mSettings.lsfg && T5Settings.lsfgDll(this).isFile())
+        if (mSettings.renderer == 0 && mSettings.lsfg && T5Settings.lsfgDll(this).isFile())
             s.append("\nFrame generation ").append(T5Settings.LSFG_MULT_LABELS[Math.max(0, Math.min(2, mSettings.lsfgMultiplier))]);
         return s.toString();
     }
@@ -1108,6 +1110,9 @@ public class LauncherActivity extends Activity {
         slider("Field of view", "Wider view in game. At 65 the game's own setting is used", 65, 110, mSettings.fov, "\u00b0",
             v -> mSettings.fov = v);
 
+        section("RENDERER", "Vulkan through DXVK is the default. OpenGL ES is experimental: try it on GPUs whose Vulkan driver cannot run the game");
+        choice("Renderer", "Graphics API the game draws with", T5Settings.RENDERER_LABELS, mSettings.renderer,
+            which -> mSettings.renderer = which);
         section("GRAPHICS DRIVER", "Turnip (Mesa) is usually faster and more compatible than the system driver on Adreno");
         choice("Vulkan driver", "Driver used by the game", driverLabels(), driverIndex(), which -> {
             List<String> names = driverNames();

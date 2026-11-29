@@ -180,6 +180,17 @@ if(ANDROID)
     # frame pointers and symbols for the crash logs (the APK's copy is stripped); stack protector
     target_compile_options(${BIN_NAME} PRIVATE -fno-omit-frame-pointer -g -fstack-protector-strong)
     target_compile_definitions(${BIN_NAME} PRIVATE T5_TOUCH)   # touch controls (src/t5/t5_touch.cpp)
+    # OpenGL ES renderer (experimental): the D3D9-over-GL backend from the Switch build, on EGL + GLES 3.
+    # The launcher's renderer option sets T5_RENDERER=gl; the bridge then forwards every D3D9 call to it.
+    option(T5_GL "Android: build the OpenGL ES renderer next to DXVK" ON)
+    if(T5_GL)
+        set(T5_GL_SOURCES "${NX_DIR}/nx_d3d9_null.cpp" "${NX_DIR}/nx_d3d9_shader.cpp")
+        target_sources(${BIN_NAME} PRIVATE ${T5_GL_SOURCES})
+        # Its facade lives in the global namespace (no NX_DXVK), apart from the bridge's kisak_d3d9 one.
+        set_source_files_properties(${T5_GL_SOURCES} PROPERTIES
+            COMPILE_DEFINITIONS T5_GL_ANDROID COMPILE_OPTIONS "-UNX_DXVK;-I${T5_GENERATED}")
+        target_link_libraries(${BIN_NAME} PRIVATE EGL GLESv3)
+    endif()
     option(T5_ARMV82 "Android: build for ARMv8.2-A" ON)
     if(T5_ARMV82)
         target_compile_options(${BIN_NAME} PRIVATE -march=armv8.2-a+fp16+dotprod+rcpc)

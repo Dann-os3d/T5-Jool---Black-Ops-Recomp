@@ -457,7 +457,14 @@ char *NX_TranslateD3D9Shader(const DWORD *tok, NxShaderInfo *info)
         o << "uniform int uAlphaTestFunc;\n";
         o << "uniform float uAlphaRef;\n";
     } else {
+#ifdef T5_GL_ANDROID
+        // OpenGL ES has no GL_BGRA vertex format: a D3DCOLOR input arrives as B,G,R,A and is put back in
+        // order here, for the locations the device marks in nxBgraMask (bit = attribute location).
+        for (auto &in : c.inputs)  o << "in vec4 " << attribName(in.second.first, in.second.second) << "_in;\n";
+        o << "uniform int nxBgraMask;\n";
+#else
         for (auto &in : c.inputs)  o << "in vec4 " << attribName(in.second.first, in.second.second) << ";\n";
+#endif
         for (auto &ou : c.outputs)
             if (ou.second.first != D3DDECLUSAGE_POSITION && ou.second.first != D3DDECLUSAGE_POSITIONT)
                 o << "out vec4 " << varyingName(ou.second.first, ou.second.second) << ";\n";
@@ -487,6 +494,18 @@ char *NX_TranslateD3D9Shader(const DWORD *tok, NxShaderInfo *info)
     // gl_Position.z bit for bit, which D3D9 guarantees and GLSL only does if told.
     if (!c.isPixel) o << "invariant gl_Position;\n";
     o << "void main() {\n";
+#ifdef T5_GL_ANDROID
+    if (!c.isPixel)
+        for (auto &in : c.inputs) {
+            std::string n = attribName(in.second.first, in.second.second);
+            int loc = NX_ShaderAttribLocation(in.second.first, in.second.second);
+            if (loc < 0)
+                o << "  vec4 " << n << " = " << n << "_in;\n";
+            else
+                o << "  vec4 " << n << " = (nxBgraMask & " << (1 << loc) << ") != 0 ? " << n << "_in.zyxw : " << n
+                  << "_in;\n";
+        }
+#endif
     for (int r : c.usedTemps) o << "  vec4 r" << r << " = vec4(0.0);\n";
     if (c.usedA0)    o << "  ivec4 a0 = ivec4(0);\n";
     if (c.usedSink)  o << "  vec4 nxSink = vec4(0.0);\n";

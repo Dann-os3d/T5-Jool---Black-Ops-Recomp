@@ -29,6 +29,7 @@ final class T5Settings {
     int quality;        // 0 basso, 1 medio, 2 alto
     int upscaler;       // indice in UPSCALER_VALUES (usato con risoluzione < 100%)
     int postAa;         // antialiasing dopo l'immagine: 0 spento, 1 FXAA (T5_POSTAA, patch DXVK)
+    int renderer;       // 0 Vulkan (DXVK), 1 OpenGL ES (sperimentale, T5_RENDERER=gl)
     // frame generation di Lossless Scaling (lsfg-vk, liblsfg-vk.so caricata da DXVK con T5_LSFG)
     boolean lsfg;
     int lsfgMultiplier;   // indice in LSFG_MULT_VALUES
@@ -42,6 +43,7 @@ final class T5Settings {
     static File lsfgDll(Context ctx) {
         return new File(ctx.getFilesDir(), "lsfg/Lossless.dll");
     }
+    static final String[] RENDERER_LABELS = { "Vulkan (DXVK)", "OpenGL ES (experimental)" };
     static final String[] POSTAA_LABELS = { "Off", "FXAA (light, replaces the upscaler)" };
     int sharpness;      // 100..200 (SGSR)
     int fps;            // 0 = senza limite
@@ -142,6 +144,7 @@ final class T5Settings {
         s.quality = p.getInt("quality", 1);
         s.upscaler = p.getInt("upscaler", 0);
         s.postAa = p.getInt("postAa", 0);
+        s.renderer = p.getInt("renderer", 0);
         s.lsfg = p.getBoolean("lsfg", false);
         s.lsfgMultiplier = p.getInt("lsfgMultiplier", 0);
         s.lsfgFlow = p.getInt("lsfgFlow", 1);
@@ -186,6 +189,7 @@ final class T5Settings {
             .putInt("quality", quality)
             .putInt("upscaler", upscaler)
             .putInt("postAa", postAa)
+            .putInt("renderer", renderer)
             .putBoolean("lsfg", lsfg)
             .putInt("lsfgMultiplier", lsfgMultiplier)
             .putInt("lsfgFlow", lsfgFlow)
@@ -258,7 +262,10 @@ final class T5Settings {
         a.add("--t5-cache=" + new File(ctx.getFilesDir(), "shadercache").getAbsolutePath());
         a.add("--t5-marker=" + marker(ctx).getAbsolutePath());
         a.add("--t5-env=BO1_GAME_DIR=" + gameDir);
-        if (driver != null && !driver.isEmpty())
+        if (renderer == 1)
+            // OpenGL ES: the D3D9 calls go to the GL backend, no Vulkan driver and none of DXVK's extras
+            a.add("--t5-env=T5_RENDERER=gl");
+        else if (driver != null && !driver.isEmpty())
             a.add("--t5-driver=" + new File(driversDir(ctx), driver).getAbsolutePath());
         if (dxvkHud) {
             String items = dxvkHudItems == null || dxvkHudItems.isEmpty() ? "fps" : dxvkHudItems;
@@ -274,9 +281,9 @@ final class T5Settings {
             a.add("--t5-env=T5_UPSCALER=" + UPSCALER_VALUES[Math.max(0, Math.min(upscaler, UPSCALER_VALUES.length - 1))]);
             a.add("--t5-env=T5_SHARPNESS=" + (sharpness / 100.0f));
         }
-        if (postAa == 1)
+        if (postAa == 1 && renderer == 0)
             a.add("--t5-env=T5_POSTAA=fxaa");
-        if (lsfg && lsfgDll(ctx).isFile()) {
+        if (lsfg && renderer == 0 && lsfgDll(ctx).isFile()) {
             a.add("--t5-env=T5_LSFG=1");
             a.add("--t5-env=LSFG_LEGACY=1");
             a.add("--t5-env=LSFG_DLL_PATH=" + lsfgDll(ctx).getAbsolutePath());

@@ -491,7 +491,11 @@ HWND CreateWindowExA(DWORD exStyle, LPCSTR className, LPCSTR title, DWORD style,
     data.text = title ? title : "";
     if (isGame)
     {
-        Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI;
+        // The OpenGL ES renderer makes its own EGL surface on the window: no Vulkan for it (and none needed on
+        // a GPU without a Vulkan driver)
+        const char *renderer = getenv("T5_RENDERER");
+        const bool gl = renderer && !strcmp(renderer, "gl");
+        Uint32 flags = (gl ? 0 : SDL_WINDOW_VULKAN) | SDL_WINDOW_ALLOW_HIGHDPI;
         flags |= (style & WS_VISIBLE) ? SDL_WINDOW_SHOWN : SDL_WINDOW_HIDDEN;
 #ifdef __ANDROID__
         flags |= SDL_WINDOW_FULLSCREEN;
@@ -1179,3 +1183,26 @@ HINSTANCE ShellExecuteA(HWND, LPCSTR, LPCSTR file, LPCSTR, LPCSTR, int)
         SDL_OpenURL(file);
     return (HINSTANCE)(uintptr_t)33; // > 32: success
 }
+
+#ifdef __ANDROID__
+#include <SDL_syswm.h>
+#include <android/native_window.h>
+// For the OpenGL ES renderer (nx_gl_platform.h): the game window as the NDK sees it.
+ANativeWindow *nwindowGetDefault(void)
+{
+    SDL_Window *win = nullptr;
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        if (g_mainWindow)
+            if (WindowData *d = Find(g_mainWindow))
+                win = d->sdl;
+    }
+    if (!win)
+        return nullptr;
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(win, &info) || info.subsystem != SDL_SYSWM_ANDROID)
+        return nullptr;
+    return info.info.android.window;
+}
+#endif

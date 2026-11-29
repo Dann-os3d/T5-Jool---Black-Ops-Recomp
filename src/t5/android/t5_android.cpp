@@ -409,6 +409,12 @@ bool g_customDriverSet = false; // l'utente ha scelto un driver personalizzato n
 
 void LoadCustomDriver()
 {
+    if (const char *renderer = getenv("T5_RENDERER"))
+        if (!strcmp(renderer, "gl"))
+        {
+            LogI("renderer OpenGL ES: nessun driver Vulkan da caricare");
+            return;
+        }
     const std::string gpuHint = GpuVendorHint();
     LogI("GPU del dispositivo: %s", gpuHint.c_str());
     std::string lower = gpuHint;

@@ -33,6 +33,12 @@ using POINT = ::tagPOINT;
 #include "../compat/d3d9.h"
 
 volatile bool g_nxLoadingHint = false;
+// T5Jool: the OpenGL ES renderer's entry points (nx_d3d9_null.cpp), absent from builds without it
+extern "C" __attribute__((weak)) void *T5GL_Direct3DCreate9(unsigned sdkVersion);
+extern "C" __attribute__((weak)) unsigned int t5gl_AddRef(void *self);
+extern "C" __attribute__((weak)) unsigned int t5gl_Release(void *self);
+extern "C" __attribute__((weak)) void t5gl_HoldDeviceLock(bool hold);
+extern "C" __attribute__((weak)) bool t5gl_IsTexture(const void *pointer);
 bool NxProf_Enabled();
 int NxProf_GpuScopeCount();
 const char* NxProf_GpuScopeName(int scope);
@@ -51,6 +57,15 @@ std::atomic<bool> stopping {false};
 thread_local bool collectDrawCalls = false;
 thread_local uint64_t drawCalls = 0;
 
+// T5Jool: T5_RENDERER=gl selects the OpenGL ES renderer (nx_d3d9_null.cpp), when the build has it: every
+// facade call then goes to its thunks instead of DXVK.
+inline bool t5glActive() {
+    static const bool active = [] {
+        const char *renderer = std::getenv("T5_RENDERER");
+        return renderer && !std::strcmp(renderer, "gl") && T5GL_Direct3DCreate9 != nullptr;
+    }();
+    return active;
+}
 template<typename T> T* unwrap(const IUnknown9Like* handle) {
     return handle ? static_cast<T*>(handle->nxNative) : nullptr;
 }
@@ -193,11 +208,13 @@ void onDeviceCreated(::IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* pp) {
 } // namespace
 
 ULONG IUnknown9Like::AddRef() {
+    if (t5glActive()) return (ULONG)t5gl_AddRef(this);
     std::lock_guard<std::mutex> lock(registryMutex);
     unwrap<::IUnknown>(this)->AddRef();
     return ++nxReferences;
 }
 ULONG IUnknown9Like::Release() {
+    if (t5glActive()) return (ULONG)t5gl_Release(this);
     std::lock_guard<std::mutex> lock(registryMutex);
     auto* native=unwrap<::IUnknown>(this);
     const unsigned refs=--nxReferences;
@@ -207,6 +224,10 @@ ULONG IUnknown9Like::Release() {
 }
 
 IDirect3D9* Direct3DCreate9(UINT sdkVersion) {
+    if (t5glActive()) {
+        std::printf("[t5-gl] renderer: OpenGL ES (T5_RENDERER=gl)\n");
+        return static_cast<IDirect3D9*>(T5GL_Direct3DCreate9(sdkVersion));
+    }
     std::printf("[nx-dxvk] %s, native ARM64, NVK " NX_MESA_VERSION ", VK_NN_vi_surface\n", NX_RENDERER_LABEL);
     ::IDirect3D9* native=nullptr;
     try { native=::Direct3DCreate9(sdkVersion); }
@@ -219,19 +240,21 @@ IDirect3D9* Direct3DCreate9(UINT sdkVersion) {
     reportFailure("wrap Direct3D9", wrap(native, &handle));
     return handle;
 }
-int D3DPERF_BeginEvent(D3DCOLOR color, const wchar_t* name) { return ::D3DPERF_BeginEvent(color,name); }
-int D3DPERF_EndEvent() { return ::D3DPERF_EndEvent(); }
-void D3DPERF_SetMarker(D3DCOLOR color, const wchar_t* name) { ::D3DPERF_SetMarker(color,name); }
+int D3DPERF_BeginEvent(D3DCOLOR color, const wchar_t* name) { return t5glActive() ? 0 : ::D3DPERF_BeginEvent(color,name); }
+int D3DPERF_EndEvent() { return t5glActive() ? 0 : ::D3DPERF_EndEvent(); }
+void D3DPERF_SetMarker(D3DCOLOR color, const wchar_t* name) { if (!t5glActive()) ::D3DPERF_SetMarker(color,name); }
 
 #include "d3d9_forwarders.inc"
 } // namespace kisak_d3d9
 
 extern "C" void NX_DxvkHoldDeviceLock(void* nativeDevice, bool hold);
 extern "C" void NX_D3D_HoldDeviceLock(bool hold) {
+    if (kisak_d3d9::t5glActive()) { if (::t5gl_HoldDeviceLock) ::t5gl_HoldDeviceLock(hold); return; }
     NX_DxvkHoldDeviceLock(kisak_d3d9::profileDevice, hold);
 }
 
 extern "C" bool NX_D3D_IsTexture(const void* pointer) {
+    if (kisak_d3d9::t5glActive()) return ::t5gl_IsTexture && ::t5gl_IsTexture(pointer);
     std::lock_guard<std::mutex> lock(kisak_d3d9::registryMutex);
     return kisak_d3d9::textures.count(pointer) != 0;
 }
@@ -290,6 +313,7 @@ extern "C" void NX_DxvkServiceRenderThread() {
 extern "C" void NX_DxvkRequestStop() { kisak_d3d9::stopping.store(true, std::memory_order_release); }
 extern "C" bool NX_DxvkShutdown() {
     using namespace kisak_d3d9;
+    if (t5glActive()) return true;
     // Engine threads must exit before the final device release.
     std::printf("[nx-dxvk] releasing queries and native resources\n");
     releaseGpuQueries();

@@ -24,6 +24,11 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef T5_GL_ANDROID
+// T5Jool: the same backend as the Android "OpenGL ES" renderer (nx_gl_platform.h stands in for libnx)
+#include "nx_gl_platform.h"
+static const char *nxProgramCacheDir(void);
+#else
 #include <switch.h>
 
 #include <EGL/egl.h>
@@ -35,6 +40,7 @@
 // reaches that include.
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
+#endif
 
 #include <qcommon/threads.h>
 
@@ -126,6 +132,9 @@ static void nxDumpCallCensus(void)
 static EGLDisplay s_display;
 static EGLContext s_context;
 static EGLSurface s_surface;
+#ifdef T5_GL_ANDROID
+static EGLConfig s_config;
+#endif
 
 static Mutex s_glLock;
 static bool s_glReady;
@@ -176,7 +185,11 @@ static bool initEgl(NWindow *win)
     eglInitialize(s_display, nullptr, nullptr);
 
     // Select OpenGL (Core) as the desired graphics API
+#ifdef T5_GL_ANDROID
+    if (eglBindAPI(EGL_OPENGL_ES_API) == EGL_FALSE) {
+#else
     if (eglBindAPI(EGL_OPENGL_API) == EGL_FALSE) {
+#endif
         printf("[nx-gl] could not set API! error: %d\n", eglGetError());
         goto _fail1;
     }
@@ -186,7 +199,12 @@ static bool initEgl(NWindow *win)
     EGLint numConfigs;
     static const EGLint framebufferAttributeList[] =
     {
+#ifdef T5_GL_ANDROID
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+#else
         EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
+#endif
         EGL_RED_SIZE,     8,
         EGL_GREEN_SIZE,   8,
         EGL_BLUE_SIZE,    8,
@@ -202,6 +220,9 @@ static bool initEgl(NWindow *win)
     }
 
     // Create an EGL window surface
+#ifdef T5_GL_ANDROID
+    s_config = config;
+#endif
     s_surface = eglCreateWindowSurface(s_display, config, win, nullptr);
     if (!s_surface) {
         printf("[nx-gl] surface creation failed! error: %d\n", eglGetError());
@@ -209,6 +230,17 @@ static bool initEgl(NWindow *win)
     }
 
     // Create an EGL rendering context
+#ifdef T5_GL_ANDROID
+    // OpenGL ES 3.2 where the driver has it (texture border colour, geometry of the 3.1 API), else 3.0:
+    // the shaders are GLSL ES 3.00 either way.
+    static const EGLint contextAttributeList32[] = {
+        EGL_CONTEXT_MAJOR_VERSION_KHR, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 2, EGL_NONE };
+    static const EGLint contextAttributeList[] = {
+        EGL_CONTEXT_MAJOR_VERSION_KHR, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 0, EGL_NONE };
+    s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, contextAttributeList32);
+    if (!s_context)
+        s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, contextAttributeList);
+#else
     static const EGLint contextAttributeList[] =
     {
         EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT_KHR,
@@ -217,6 +249,7 @@ static bool initEgl(NWindow *win)
         EGL_NONE
     };
     s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, contextAttributeList);
+#endif
     if (!s_context) {
         printf("[nx-gl] context creation failed! error: %d\n", eglGetError());
         goto _fail2;
@@ -478,7 +511,18 @@ struct NxTexFormat {
     GLenum format;      // 0 means compressed: glCompressedTexImage2D
     GLenum type;
     GLint swizzle[4];   // GL_RED/GREEN/BLUE/ALPHA/GL_ONE/GL_ZERO
+    // T5Jool (OpenGL ES): the CPU conversion the bits need before they go up, NX_CONV_NONE for none.
+    unsigned char convert;
 };
+
+// OpenGL ES has none of D3D9's 16-bit BGRA layouts, and Mali has no S3TC: those images are converted to
+// RGBA8 on the CPU as they are uploaded (nxGlConvertLevel).
+enum {
+    NX_CONV_NONE = 0,
+    NX_CONV_A1R5G5B5, NX_CONV_X1R5G5B5, NX_CONV_A4R4G4B4, NX_CONV_X4R4G4B4,
+    NX_CONV_DXT1, NX_CONV_DXT3, NX_CONV_DXT5,
+};
+static bool nxGlHasS3tc(void);
 
 #define NX_FMT_4(inter, fmt, ty, r, g, b, a)                    \
     do {                                                        \
@@ -487,6 +531,7 @@ struct NxTexFormat {
         out->type = (ty);                                       \
         out->swizzle[0] = (r); out->swizzle[1] = (g);           \
         out->swizzle[2] = (b); out->swizzle[3] = (a);           \
+        out->convert = NX_CONV_NONE;                            \
         return true;                                            \
     } while (0)
 // The indirection is what lets NX_RGBA stand in for four arguments: a
@@ -497,6 +542,38 @@ struct NxTexFormat {
 
 static bool nxFormatToGl(D3DFORMAT fmt, NxTexFormat *out)
 {
+#ifdef T5_GL_ANDROID
+    // OpenGL ES: the same images, with what ES lacks done another way. The BGRA words go up as bytes and the
+    // texture swizzle reads them back in D3D9's order; the 16-bit BGRA packings and DXT on a GPU without S3TC
+    // are converted to RGBA8 first.
+    auto conv = [out](unsigned char c, GLint a) {
+        out->internalFormat = GL_RGBA8;
+        out->format = GL_RGBA;
+        out->type = GL_UNSIGNED_BYTE;
+        out->swizzle[0] = GL_RED; out->swizzle[1] = GL_GREEN; out->swizzle[2] = GL_BLUE; out->swizzle[3] = a;
+        out->convert = c;
+        return true;
+    };
+    switch ((DWORD)fmt) {
+    case D3DFMT_DXT1: if (!nxGlHasS3tc()) return conv(NX_CONV_DXT1, GL_ALPHA); break;
+    case D3DFMT_DXT2:
+    case D3DFMT_DXT3: if (!nxGlHasS3tc()) return conv(NX_CONV_DXT3, GL_ALPHA); break;
+    case D3DFMT_DXT4:
+    case D3DFMT_DXT5: if (!nxGlHasS3tc()) return conv(NX_CONV_DXT5, GL_ALPHA); break;
+    case D3DFMT_A8R8G8B8: NX_FMT(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_BLUE, GL_GREEN, GL_RED, GL_ALPHA);
+    case D3DFMT_X8R8G8B8: NX_FMT(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_BLUE, GL_GREEN, GL_RED, GL_ONE);
+    case D3DFMT_A8B8G8R8: NX_FMT(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, NX_RGBA);
+    case D3DFMT_X8B8G8R8: NX_FMT(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_RED, GL_GREEN, GL_BLUE, GL_ONE);
+    case D3DFMT_A2R10G10B10:
+        NX_FMT(GL_RGB10_A2, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, GL_BLUE, GL_GREEN, GL_RED, GL_ALPHA);
+    case D3DFMT_R5G6B5:   NX_FMT(GL_RGB565, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NX_RGBA);
+    case D3DFMT_A1R5G5B5: return conv(NX_CONV_A1R5G5B5, GL_ALPHA);
+    case D3DFMT_X1R5G5B5: return conv(NX_CONV_X1R5G5B5, GL_ONE);
+    case D3DFMT_A4R4G4B4: return conv(NX_CONV_A4R4G4B4, GL_ALPHA);
+    case D3DFMT_X4R4G4B4: return conv(NX_CONV_X4R4G4B4, GL_ONE);
+    default: break;
+    }
+#endif
     switch ((DWORD)fmt) {
     // Compressed. DXT2 and DXT4 are the premultiplied-alpha spellings of
     // DXT3 and DXT5 -- identical blocks, a different promise about what the
@@ -1512,6 +1589,7 @@ static GLint s_locTransform = -1;
 static GLint s_locTex = -1;
 static bool s_progFailed;
 static bool s_glHasS3tc;
+static bool nxGlHasS3tc(void) { return s_glHasS3tc; }
 static bool s_glHasAniso;
 static PFNGLBUFFERSTORAGEPROC s_glBufferStorage;   // null: no persistent-mapped buffers
 static bool s_progCacheOn;   // program binaries saved and loaded: see "Program binary cache"
@@ -1993,8 +2071,13 @@ static bool nxGlEnsurePipeline(void)
         if (ext && (!strcmp(ext, "GL_EXT_texture_filter_anisotropic")
                  || !strcmp(ext, "GL_ARB_texture_filter_anisotropic")))
             s_glHasAniso = true;
-        if (ext && !strcmp(ext, "GL_ARB_buffer_storage"))
-            s_glBufferStorage = (PFNGLBUFFERSTORAGEPROC)eglGetProcAddress("glBufferStorage");
+        if (ext && (!strcmp(ext, "GL_ARB_buffer_storage") || !strcmp(ext, "GL_EXT_buffer_storage")))
+            s_glBufferStorage = (PFNGLBUFFERSTORAGEPROC)eglGetProcAddress(
+#ifdef T5_GL_ANDROID
+                "glBufferStorageEXT");   // EXT_buffer_storage
+#else
+                "glBufferStorage");
+#endif
     }
     // Whether linked programs can be saved and reloaded (glGetProgramBinary):
     // what a shader cache shipped with the NRO would rest on.
@@ -2002,7 +2085,11 @@ static bool nxGlEnsurePipeline(void)
     glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &binaryFormats);
     printf("[nx-gl] program binary formats: %d\n", (int)binaryFormats);
     if (binaryFormats > 0) {
+#ifdef T5_GL_ANDROID
+        mkdir(nxProgramCacheDir(), 0777);
+#else
         mkdir("shadercache", 0777);   // NX_PROGRAM_CACHE_DIR
+#endif
         s_progCacheOn = true;
     }
 
@@ -2440,6 +2527,117 @@ static GLenum nxTexTarget(const NxTexture *t)
     }
 }
 
+#ifdef T5_GL_ANDROID
+// ---------------------------------------------------------------------------
+// CPU conversion to RGBA8 (OpenGL ES)
+// ---------------------------------------------------------------------------
+static inline void nxRgb565(unsigned c, BYTE *out)
+{
+    out[0] = (BYTE)(((c >> 11) & 31) * 255 / 31);
+    out[1] = (BYTE)(((c >> 5) & 63) * 255 / 63);
+    out[2] = (BYTE)((c & 31) * 255 / 31);
+}
+
+// One 4x4 colour block (BC1 layout). dxt1Alpha: the three-colour mode's fourth entry is transparent.
+static void nxDecodeColorBlock(const BYTE *b, BYTE out[16][4], bool dxt1Alpha)
+{
+    unsigned c0 = b[0] | (b[1] << 8), c1 = b[2] | (b[3] << 8);
+    BYTE pal[4][4];
+    nxRgb565(c0, pal[0]);
+    nxRgb565(c1, pal[1]);
+    pal[0][3] = pal[1][3] = 255;
+    if (c0 > c1 || !dxt1Alpha) {
+        for (int i = 0; i < 3; ++i) {
+            pal[2][i] = (BYTE)((2 * pal[0][i] + pal[1][i]) / 3);
+            pal[3][i] = (BYTE)((pal[0][i] + 2 * pal[1][i]) / 3);
+        }
+        pal[2][3] = pal[3][3] = 255;
+    } else {
+        for (int i = 0; i < 3; ++i) {
+            pal[2][i] = (BYTE)((pal[0][i] + pal[1][i]) / 2);
+            pal[3][i] = 0;
+        }
+        pal[2][3] = 255;
+        pal[3][3] = 0;
+    }
+    unsigned idx = b[4] | (b[5] << 8) | (b[6] << 16) | ((unsigned)b[7] << 24);
+    for (int p = 0; p < 16; ++p)
+        memcpy(out[p], pal[(idx >> (2 * p)) & 3], 4);
+}
+
+static void nxDecodeDxtBlock(unsigned char conv, const BYTE *b, BYTE out[16][4])
+{
+    if (conv == NX_CONV_DXT1) {
+        nxDecodeColorBlock(b, out, true);
+        return;
+    }
+    nxDecodeColorBlock(b + 8, out, false);
+    if (conv == NX_CONV_DXT3) {
+        for (int p = 0; p < 16; ++p) {
+            unsigned a = (b[p >> 1] >> ((p & 1) * 4)) & 15;
+            out[p][3] = (BYTE)(a * 17);
+        }
+        return;
+    }
+    // DXT5: two endpoints and 3-bit indices
+    unsigned a0 = b[0], a1 = b[1];
+    unsigned pal[8] = { a0, a1 };
+    if (a0 > a1)
+        for (int i = 1; i < 7; ++i)
+            pal[i + 1] = ((7 - i) * a0 + i * a1) / 7;
+    else {
+        for (int i = 1; i < 5; ++i)
+            pal[i + 1] = ((5 - i) * a0 + i * a1) / 5;
+        pal[6] = 0;
+        pal[7] = 255;
+    }
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; ++i)
+        bits |= (uint64_t)b[2 + i] << (8 * i);
+    for (int p = 0; p < 16; ++p)
+        out[p][3] = (BYTE)pal[(bits >> (3 * p)) & 7];
+}
+
+// w x h pixels of one slice, src laid out as nxLevelLayout says, into a tight RGBA8 buffer.
+static void nxGlConvertSlice(unsigned char conv, const BYTE *src, UINT pitch, UINT w, UINT h, BYTE *dst)
+{
+    if (conv >= NX_CONV_DXT1) {
+        const UINT blockBytes = conv == NX_CONV_DXT1 ? 8 : 16;
+        for (UINT by = 0; by < (h + 3) / 4; ++by)
+            for (UINT bx = 0; bx < (w + 3) / 4; ++bx) {
+                BYTE px[16][4];
+                nxDecodeDxtBlock(conv, src + by * pitch + bx * blockBytes, px);
+                for (UINT y = 0; y < 4 && by * 4 + y < h; ++y)
+                    for (UINT x = 0; x < 4 && bx * 4 + x < w; ++x)
+                        memcpy(dst + ((by * 4 + y) * w + bx * 4 + x) * 4, px[y * 4 + x], 4);
+            }
+        return;
+    }
+    for (UINT y = 0; y < h; ++y) {
+        const BYTE *row = src + y * pitch;
+        BYTE *o = dst + y * w * 4;
+        for (UINT x = 0; x < w; ++x, o += 4) {
+            unsigned c = row[x * 2] | (row[x * 2 + 1] << 8);
+            switch (conv) {
+            case NX_CONV_A1R5G5B5:
+            case NX_CONV_X1R5G5B5:
+                o[0] = (BYTE)(((c >> 10) & 31) * 255 / 31);
+                o[1] = (BYTE)(((c >> 5) & 31) * 255 / 31);
+                o[2] = (BYTE)((c & 31) * 255 / 31);
+                o[3] = conv == NX_CONV_A1R5G5B5 ? ((c & 0x8000) ? 255 : 0) : 255;
+                break;
+            default:   // A4R4G4B4 / X4R4G4B4
+                o[0] = (BYTE)(((c >> 8) & 15) * 17);
+                o[1] = (BYTE)(((c >> 4) & 15) * 17);
+                o[2] = (BYTE)((c & 15) * 17);
+                o[3] = conv == NX_CONV_A4R4G4B4 ? (BYTE)(((c >> 12) & 15) * 17) : 255;
+                break;
+            }
+        }
+    }
+}
+#endif
+
 static void nxGlUploadLevel(const NxTexture *t, const NxTexFormat *f,
                             GLenum faceTarget, UINT face, UINT level)
 {
@@ -2456,6 +2654,17 @@ static void nxGlUploadLevel(const NxTexture *t, const NxTexFormat *f,
         ~Tally() { nxNoteTexUpload(t->imageName, t->width, t->height, bytes, armGetSystemTick() - start); }
     } tally{t, size * (d ? d : 1)};
     const void *bits = t->levelBits[face * t->levels + level];
+#ifdef T5_GL_ANDROID
+    std::vector<BYTE> converted;
+    if (f->convert) {
+        const UINT slices = d ? d : 1;
+        converted.resize((size_t)w * h * 4 * slices);
+        for (UINT z = 0; z < slices; ++z)
+            nxGlConvertSlice(f->convert, (const BYTE *)bits + (size_t)z * size, pitch, w, h,
+                             converted.data() + (size_t)z * w * h * 4);
+        bits = converted.data();
+    }
+#endif
 
     if (faceTarget == GL_TEXTURE_3D) {
         if (f->format)
@@ -2541,6 +2750,22 @@ static bool nxRenderFormatToGl(D3DFORMAT fmt, NxGlStorage *out)
     out->format = f.format;
     out->type = f.type;
     memcpy(out->swizzle, f.swizzle, sizeof(out->swizzle));
+#ifdef T5_GL_ANDROID
+    // The GPU writes a target in its own channel order: the BGRA read-back swizzle is for CPU bits only.
+    // Converted formats (16-bit BGRA, DXT) are never targets; RGBA8 stands in for the 16-bit ones.
+    if (f.convert) {
+        if (f.convert >= NX_CONV_DXT1)
+            return false;
+        out->internalFormat = GL_RGBA8;
+        out->format = GL_RGBA;
+        out->type = GL_UNSIGNED_BYTE;
+    }
+    out->swizzle[0] = GL_RED;
+    out->swizzle[1] = GL_GREEN;
+    out->swizzle[2] = GL_BLUE;
+    if (out->swizzle[3] != GL_ONE)
+        out->swizzle[3] = GL_ALPHA;
+#endif
     switch (f.internalFormat) {
     case GL_RGB8: out->internalFormat = GL_RGBA8;   out->swizzle[3] = GL_ONE; break;
     case GL_RGB5: out->internalFormat = GL_RGB5_A1; out->swizzle[3] = GL_ONE; break;
@@ -2745,7 +2970,7 @@ static bool nxGlSyncTexture(NxTexture *t)
     // would read every row after the first one skewed.
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
-    if (t->glUploads >= 2 && f.format) {
+    if (t->glUploads >= 2 && f.format && !f.convert) {
         // Rewritten in place (a second upload can still be the loader
         // finishing a texture uploaded early; a third is not). Writing into the copy the GPU may still be
         // reading makes the driver wait for it -- ~5 ms a frame for
@@ -3148,7 +3373,11 @@ static void nxGlApplySampler(unsigned stage, GLuint unit)
         glSamplerParameterf(smp, GL_TEXTURE_MIN_LOD, (GLfloat)ss[D3DSAMP_MAXMIPLEVEL]);
         float bias;
         memcpy(&bias, &ss[D3DSAMP_MIPMAPLODBIAS], sizeof(bias));
-        glSamplerParameterf(smp, GL_TEXTURE_LOD_BIAS, bias);
+#ifndef T5_GL_ANDROID
+        glSamplerParameterf(smp, GL_TEXTURE_LOD_BIAS, bias);   // OpenGL ES has no sampler LOD bias
+#else
+        (void)bias;
+#endif
         if (s_glHasAniso) {
             bool aniso = ss[D3DSAMP_MINFILTER] == D3DTEXF_ANISOTROPIC
                       || ss[D3DSAMP_MAGFILTER] == D3DTEXF_ANISOTROPIC;
@@ -3264,6 +3493,10 @@ static bool nxDeclTypeToGl(BYTE type, NxAttrFormat *out)
     case D3DDECLTYPE_USHORT4N:  NX_ATTR_FMT(4, GL_UNSIGNED_SHORT, GL_TRUE);
     case D3DDECLTYPE_UBYTE4:    NX_ATTR_FMT(4, GL_UNSIGNED_BYTE, GL_FALSE);
     case D3DDECLTYPE_UBYTE4N:   NX_ATTR_FMT(4, GL_UNSIGNED_BYTE, GL_TRUE);
+#ifdef T5_GL_ANDROID
+    // No GL_BGRA size in OpenGL ES: plain bytes, reordered in the vertex shader (nxBgraMask).
+    case D3DDECLTYPE_D3DCOLOR:  NX_ATTR_FMT(4, GL_UNSIGNED_BYTE, GL_TRUE);
+#endif
     // D3DCOLOR is four bytes in B,G,R,A order, normalized. GL_BGRA is not a
     // component count -- it is the one legal non-numeric `size`, and it means
     // exactly that reordering, which is why the swizzle costs nothing in the
@@ -3278,7 +3511,9 @@ static bool nxDeclTypeToGl(BYTE type, NxAttrFormat *out)
     // function had been compiled to fill three of the four from the stack
     // (see the comment on it in fx_convert.cpp). Swizzling here to match
     // would have hidden a broken packer behind a wrong declaration.
+#ifndef T5_GL_ANDROID
     case D3DDECLTYPE_D3DCOLOR:  NX_ATTR_FMT(GL_BGRA, GL_UNSIGNED_BYTE, GL_TRUE);
+#endif
     default: return false;   // UDEC3, DEC3N: nothing bound here uses them
     }
 }
@@ -3395,6 +3630,10 @@ struct NxProgram {
     // so an unchanged value needs no call.
     mutable GLint lastAlphaFunc;
     mutable float lastAlphaRef, lastHalfX, lastHalfY;
+#ifdef T5_GL_ANDROID
+    GLint bgraMask;
+    mutable GLint lastBgraMask;
+#endif
 };
 // Keyed by the GLSL hashes of the pair, not the shader objects: zones carry
 // the same shader many times over, and every copy shares one program.
@@ -3471,7 +3710,21 @@ static GLint nxGlConstBlock(GLuint prog, const char *block, GLuint binding, GLin
 // key hashes both GLSL sources and the attribute bindings. Mesa is linked into
 // the NRO, so a binary is good for every copy of the same build; a binary the
 // driver refuses (another build) is deleted and the program is built again.
+#ifdef T5_GL_ANDROID
+// The app's shader cache folder (the launcher's --t5-cache, which t5_android.cpp gives DXVK too), in "gl".
+static const char *nxProgramCacheDir(void)
+{
+    static char dir[512];
+    if (!dir[0]) {
+        const char *base = getenv("DXVK_STATE_CACHE_PATH");
+        snprintf(dir, sizeof(dir), "%s/gl", base && base[0] ? base : ".");
+    }
+    return dir;
+}
+#define NX_PROGRAM_CACHE_DIR nxProgramCacheDir()
+#else
 static const char NX_PROGRAM_CACHE_DIR[] = "shadercache";
+#endif
 static const uint32_t NX_PROGRAM_CACHE_MAGIC = 0x3150584Eu;   // "NXP1"
 static unsigned s_progCacheHits, s_progCacheStores;
 
@@ -3620,6 +3873,9 @@ static const NxProgram *nxGlProgram(void)
         for (int i = 0; i < n; ++i) {
             char name[32];
             NX_ShaderAttribName(pairs[i][0], pairs[i][1], name, sizeof(name));
+#ifdef T5_GL_ANDROID
+            strncat(name, "_in", sizeof(name) - strlen(name) - 1);   // see the translator's nxBgraMask
+#endif
             glBindAttribLocation(prog, (GLuint)NX_ShaderAttribLocation(pairs[i][0], pairs[i][1]), name);
         }
         if (binKey)
@@ -3642,6 +3898,10 @@ static const NxProgram *nxGlProgram(void)
     p.alphaFunc = glGetUniformLocation(prog, "uAlphaTestFunc");
     p.alphaRef = glGetUniformLocation(prog, "uAlphaRef");
     p.halfPixel = glGetUniformLocation(prog, "nxHalfPixel");
+#ifdef T5_GL_ANDROID
+    p.bgraMask = glGetUniformLocation(prog, "nxBgraMask");
+    p.lastBgraMask = -1;
+#endif
     // The blocks are sized to the highest register each shader reads, so only
     // that many rows go up per draw.
     p.vsRows = nxGlConstBlock(prog, "NxVsConst", 0, NX_VS_CONST_ROWS);
@@ -4045,6 +4305,22 @@ static void nxGlSetupTranslated(const NxProgram *p)
                 p->lastAlphaRef = ref;
             }
         }
+#ifdef T5_GL_ANDROID
+        if (p->bgraMask >= 0) {
+            GLint mask = 0;
+            if (s_vdecl)
+                for (UINT i = 0; i < s_vdecl->count; ++i) {
+                    const D3DVERTEXELEMENT9 *e = &s_vdecl->elements[i];
+                    int loc = NX_ShaderAttribLocation(e->Usage, e->UsageIndex);
+                    if (loc >= 0 && e->Type == D3DDECLTYPE_D3DCOLOR)
+                        mask |= 1 << loc;
+                }
+            if (mask != p->lastBgraMask) {
+                glUniform1i(p->bgraMask, mask);
+                p->lastBgraMask = mask;
+            }
+        }
+#endif
         if (p->halfPixel >= 0) {
             float w = s_vp.Width ? (float)s_vp.Width : 1.0f;
             float h = s_vp.Height ? (float)s_vp.Height : 1.0f;
@@ -4915,6 +5191,11 @@ static bool nxIsOurObject(const void *p)
     }
 }
 
+#ifdef T5_GL_ANDROID
+// The D3D9 bridge owns these names and asks the active renderer (d3d9_bridge.cpp, t5glActive).
+#define NX_D3D_HoldDeviceLock t5gl_HoldDeviceLock
+#define NX_D3D_IsTexture t5gl_IsTexture
+#endif
 extern "C" void NX_D3D_HoldDeviceLock(bool)
 {
 }
@@ -4960,6 +5241,14 @@ IDirect3D9 *Direct3DCreate9(UINT)
     s_d3d9.obj.refCount = 1;
     return (IDirect3D9 *)&s_d3d9;
 }
+
+#ifdef T5_GL_ANDROID
+// The renderer's entry points for the D3D9 bridge: it forwards every facade call here when T5_RENDERER=gl.
+extern "C" void *T5GL_Direct3DCreate9(unsigned sdkVersion) { return Direct3DCreate9(sdkVersion); }
+extern "C" unsigned int t5gl_AddRef(void *self) { return ((IUnknown9Like *)self)->AddRef(); }
+extern "C" unsigned int t5gl_Release(void *self) { return ((IUnknown9Like *)self)->Release(); }
+#include "d3d9_gl_thunks.inc"
+#endif
 
 UINT IDirect3D9::GetAdapterCount() { return 1; }
 
@@ -5385,8 +5674,21 @@ HRESULT IDirect3DDevice9::GetRenderTargetData(IDirect3DSurface9 *renderTarget, I
     glBindFramebuffer(GL_READ_FRAMEBUFFER, f.name);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glPixelStorei(GL_PACK_ROW_LENGTH, (GLint)(dst->pitch / 4));
+#ifdef T5_GL_ANDROID
+    // OpenGL ES reads RGBA bytes: swap to the B,G,R,A of a D3DFMT_A8R8G8B8 surface.
+    glReadPixels(0, 0, (GLsizei)dst->width, (GLsizei)dst->height, GL_RGBA, GL_UNSIGNED_BYTE, dst->bits);
+    for (UINT y = 0; y < dst->height; ++y) {
+        BYTE *row = (BYTE *)dst->bits + y * dst->pitch;
+        for (UINT x = 0; x < dst->width; ++x) {
+            BYTE r = row[x * 4];
+            row[x * 4] = row[x * 4 + 2];
+            row[x * 4 + 2] = r;
+        }
+    }
+#else
     glReadPixels(0, 0, (GLsizei)dst->width, (GLsizei)dst->height,
                  GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst->bits);
+#endif
     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
     s_boundFbo = ~0u;
     ++s_nReadback;
@@ -5863,8 +6165,14 @@ static bool nxGpuScopeReady(void)
     if (!s_glReady || Sys_GetCurrentThreadId() != s_glThreadId)
         return false;
     if (!s_gpuScopeState) {
+#ifdef T5_GL_ANDROID
+        // EXT_disjoint_timer_query
+        s_glQueryCounter = (PFNGLQUERYCOUNTERPROC)eglGetProcAddress("glQueryCounterEXT");
+        s_glGetQueryObjectui64v = (PFNGLGETQUERYOBJECTUI64VPROC)eglGetProcAddress("glGetQueryObjectui64vEXT");
+#else
         s_glQueryCounter = (PFNGLQUERYCOUNTERPROC)eglGetProcAddress("glQueryCounter");
         s_glGetQueryObjectui64v = (PFNGLGETQUERYOBJECTUI64VPROC)eglGetProcAddress("glGetQueryObjectui64v");
+#endif
         s_gpuScopeState = s_glQueryCounter && s_glGetQueryObjectui64v ? 1 : -1;
         if (s_gpuScopeState > 0)
             for (NxGpuScopeFrame &f : s_gpuScopeFrames)
@@ -6099,6 +6407,21 @@ HRESULT IDirect3DSwapChain9::Present(const RECT *, const RECT *, HWND, const voi
     if (swapped && blitted)
         NX_SaltyNXFrame(bb->width, bb->height);
     EGLint eglErr = eglGetError();
+#ifdef T5_GL_ANDROID
+    // Android replaces the window when the app comes back from the background: the old surface is dead.
+    // Make one on the current window (the context and every GL object survive) and carry on next frame.
+    if (!swapped && (eglErr == EGL_BAD_SURFACE || eglErr == EGL_BAD_NATIVE_WINDOW)) {
+        NWindow *win = nwindowGetDefault();
+        eglMakeCurrent(s_display, EGL_NO_SURFACE, EGL_NO_SURFACE, s_context);
+        if (s_surface)
+            eglDestroySurface(s_display, s_surface);
+        s_surface = win ? eglCreateWindowSurface(s_display, s_config, win, nullptr) : EGL_NO_SURFACE;
+        if (s_surface)
+            eglMakeCurrent(s_display, s_surface, s_surface, s_context);
+        printf("[t5-gl] window surface %s after error 0x%x\n", s_surface ? "recreated" : "not available", (unsigned)eglErr);
+        s_vsyncApplied = -1;
+    }
+#endif
     GLenum errAfterSwap = report ? glGetError() : GL_NO_ERROR;
     nxGlGpuTimerBegin();
     nxGpuScopeFrameEnd();
@@ -6427,6 +6750,7 @@ DWORD IDirect3DQuery9::GetDataSize() { return 4; }
 // ===========================================================================
 // D3DX subset + perf markers
 // ===========================================================================
+#ifndef T5_GL_ANDROID   // on Android the engine's own (src/compat) serve both renderers
 void *ID3DXBuffer::GetBufferPointer() { return NULL; }
 DWORD ID3DXBuffer::GetBufferSize() { return 0; }
 ULONG ID3DXBuffer::AddRef() { return 1; }
@@ -6478,3 +6802,4 @@ HRESULT D3DXSaveSurfaceToFileA(LPCSTR, D3DXIMAGE_FILEFORMAT, IDirect3DSurface9 *
 int D3DPERF_BeginEvent(D3DCOLOR, const wchar_t *) { return 0; }
 int D3DPERF_EndEvent(void) { return 0; }
 void D3DPERF_SetMarker(D3DCOLOR, const wchar_t *) {}
+#endif

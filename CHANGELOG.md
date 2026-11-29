@@ -5,6 +5,9 @@
 
 > Lower resolutions for entry-level phones, and two crash fixes.
 
+### Renderer
+- **OpenGL ES renderer (experimental)**, next to Vulkan (DXVK): Settings > Renderer. It is OpenBLOPS' Direct3D 9 over OpenGL backend from the Switch build, ported to EGL and OpenGL ES 3. Meant for GPUs whose Vulkan driver cannot run the game. On GPUs without S3TC (Mali) the DXT textures are decoded on the CPU, so it uses more memory: pair it with the Potato preset
+
 ### Settings
 - **Lower render resolutions** for entry-level phones: down to 240p (about 20% of a 1080p screen), upscaled to the screen
 

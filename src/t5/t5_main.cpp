@@ -155,7 +155,8 @@ extern "C" void NX_PrepareExit(void)
     _exit(0);
 #endif
 }
-extern "C" void NX_GlServiceRenderThread(void) {}
+// the OpenGL ES renderer (nx_d3d9_null.cpp) has the real one where it is built
+extern "C" __attribute__((weak)) void NX_GlServiceRenderThread(void) {}
 
 // SP <-> MP button: the other executable in the same folder (OpenBLOPS-NX(-MP).nro on the Switch)
 extern "C" bool NX_ChainLoadSibling(const char *nroName)
