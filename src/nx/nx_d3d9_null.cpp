@@ -506,6 +506,20 @@ static UINT nxCountLevels(UINT w, UINT h, UINT levels)
 #define GL_TEXTURE_SWIZZLE_RGBA 0x8E46
 #endif
 
+// The texture swizzle. GL_TEXTURE_SWIZZLE_RGBA is desktop GL only: OpenGL ES takes the four channels one by
+// one, and refusing the vector form left every A8/L8 image reading alpha 1 (opaque quads: a white screen).
+static void nxGlSetSwizzle(GLenum target, const GLint *sw)
+{
+#ifdef T5_GL_ANDROID
+    glTexParameteri(target, GL_TEXTURE_SWIZZLE_R, sw[0]);
+    glTexParameteri(target, GL_TEXTURE_SWIZZLE_G, sw[1]);
+    glTexParameteri(target, GL_TEXTURE_SWIZZLE_B, sw[2]);
+    glTexParameteri(target, GL_TEXTURE_SWIZZLE_A, sw[3]);
+#else
+    glTexParameteriv(target, GL_TEXTURE_SWIZZLE_RGBA, sw);
+#endif
+}
+
 struct NxTexFormat {
     GLenum internalFormat;
     GLenum format;      // 0 means compressed: glCompressedTexImage2D
@@ -2857,7 +2871,7 @@ static void nxGlRenderStorageParams(GLenum target, UINT levels, const NxGlStorag
     glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     if (st->attachment == GL_COLOR_ATTACHMENT0)
-        glTexParameteriv(target, GL_TEXTURE_SWIZZLE_RGBA, st->swizzle);
+        nxGlSetSwizzle(target, st->swizzle);
 }
 
 static void nxRenderStorageUnsupported(D3DFORMAT fmt, UINT w, UINT h, const char *what)
@@ -3140,7 +3154,7 @@ static void nxGlTextureParams(const NxTexture *t, GLenum target, const NxTexForm
     glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameteri(target, GL_TEXTURE_WRAP_R, GL_REPEAT);
-    glTexParameteriv(target, GL_TEXTURE_SWIZZLE_RGBA, f->swizzle);
+    nxGlSetSwizzle(target, f->swizzle);
 }
 
 // ===========================================================================
@@ -6474,6 +6488,18 @@ HRESULT IDirect3DSwapChain9::Present(const RECT *, const RECT *, HWND, const voi
     nxGlGpuTimerEnd();
 #ifdef T5_GL_ANDROID
     nxGlFlushDeferred();
+    {
+        // A desktop-only enum or call shows up here as an error the frame raised: say which frames do.
+        static unsigned s_glErrReports;
+        GLenum err = s_glErrReports < 30 ? glGetError() : GL_NO_ERROR;
+        if (err != GL_NO_ERROR) {
+            unsigned more = 0;
+            while (glGetError() != GL_NO_ERROR && more < 64)
+                ++more;
+            printf("[t5-gl] present %u: GL error 0x%x (+%u more)\n", s_nSwapPresent, (unsigned)err, more);
+            ++s_glErrReports;
+        }
+    }
 #endif
     EGLBoolean swapped;
     {
