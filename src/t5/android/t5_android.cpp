@@ -465,7 +465,13 @@ void LoadCustomDriver()
     // come quello Qualcomm e dipendono da libhardware.so, che si apre solo dal namespace dei driver (sphal): con dlopen
     // diretto falliva ("libhardware.so not found"). Il caricatore Vulkan di sistema apre il suo HAL "vulkan.<nome>.so"
     // con android_load_sphal_library, che libadrenotools reindirizza al driver scelto, con qualunque produttore.
-    if (!qualcomm && lib.find("freedreno") != std::string::npos)
+    std::string lowerPath = dir + lib;
+    for (char &c : lowerPath)
+        c = (char)tolower((unsigned char)c);
+    // Turnip packages ship as libvulkan_freedreno.so or as vulkan.ad07xx.so / vulkan.adreno.so, in folders named Turnip
+    const bool turnip = lowerPath.find("freedreno") != std::string::npos || lowerPath.find("turnip") != std::string::npos
+        || lib.rfind("vulkan.ad", 0) == 0;
+    if (!qualcomm && turnip)
     {
         // Turnip (freedreno) e' solo per Adreno: su Mali e altre GPU non parte e la grafica fallisce senza spiegazioni
         LogI("driver Vulkan personalizzato %s: e' Turnip, solo per GPU Adreno (Snapdragon). Questa GPU non e' Adreno: "

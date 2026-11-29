@@ -32,6 +32,24 @@ index ec410a5..e6c7671 100644
      // Some image formats (i.e. the R32G32B32 ones) are
      // only supported with linear tiling on most GPUs
      if (!CheckImageSupport(&imageInfo, VK_IMAGE_TILING_OPTIMAL))
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 5679c1a..1710a53 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -4482,6 +4482,13 @@ namespace dxvk {
+ 
+     // Geometry shaders are used for some meta ops
+     enabled.core.features.geometryShader = VK_TRUE;
++#ifdef __ANDROID__
++    // T5Jool: the meta ops need a geometry shader only without shaderOutputLayer, and only software vertex
++    // processing (which BO1 never creates) needs one otherwise. Mesa PanVK builds on Mali can report the
++    // feature and still refuse a device that enables it, so leave it off whenever it is not needed.
++    if (supported.vk12.shaderOutputLayer)
++      enabled.core.features.geometryShader = VK_FALSE;
++#endif
+     enabled.core.features.robustBufferAccess = VK_TRUE;
+ 
+     enabled.vk12.samplerMirrorClampToEdge = VK_TRUE;
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
 index 391cec8..92684cb 100644
 --- a/src/d3d9/d3d9_swapchain.cpp

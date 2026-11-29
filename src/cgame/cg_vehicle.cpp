@@ -149,7 +149,7 @@ void __cdecl CG_UpdateVehicleWaterFX(int localClientNum, centity_s *cent)
 }
 
 
-#ifdef KISAK_SP
+#if defined(KISAK_SP) || defined(T5_POSIX)
 static void CG_InitVehicleCache(vehicle_cache_t *cache)
 {
     new (cache) vehicle_cache_t;
@@ -414,7 +414,9 @@ void    CG_Vehicle_PreControllers(
             __debugbreak();
         }
 
-#ifdef KISAK_SP
+#if defined(KISAK_SP) || defined(T5_POSIX)
+        // MT_Alloc returns raw memory: construct the cache so proximity_data gets its vtable. The MP path only
+        // called reset(), and the collision query then called visit() through a garbage vtable (Nuketown, RC-XD).
         CG_InitVehicleCache(cent->vehicle->vehicle_cache);
 #else
         static colgeom_visitor_inlined_t<200> dummy;

@@ -18,6 +18,9 @@
 - **Mods now load**: the game looked for the converted mod zone in the base game's folder instead of the mod's (mods failed with "Missing game file", or crashed on their weapons)
 - A mod whose zone could not be converted no longer stops the game: the launcher says so and starts the base game
 - Crash when the game stopped with an error while starting
+- Multiplayer: crash when a vehicle (RC-XD) checked collisions, for example on Nuketown; its collision cache was never constructed on the MP side
+- Mali with PanVK: "Couldn't create a Direct3D device" because of geometry shaders. BO1 does not need them when the driver supports shaderOutputLayer, so they are no longer requested
+- Turnip packages (vulkan.ad07xx.so, folders named Turnip) are now recognised on non-Adreno GPUs too, and the system driver is used instead
 - Potato preset goes lower: 360p, no impact marks on characters, lower-detail water, fewer ragdolls and dynamic lights, and the model detail setting (r_lodScale) now actually applies; it was reset as a cheat dvar
 - Mali with PanVK: "CreateTexture failed" at start. Compressed textures the driver refuses as mutable images are now created without sRGB views
 - Samsung Xclipse GPUs: "Couldn't create a Direct3D device" at start. If the driver refuses the Vulkan device, DXVK now retries with only the extensions it requires
