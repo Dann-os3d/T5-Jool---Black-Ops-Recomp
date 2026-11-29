@@ -19,6 +19,7 @@
 #include <gfx_d3d/r_rendercmds.h>
 #include <qcommon/common.h>
 #include <universal/dvar.h>
+#include <ui/ui_main.h>
 
 #include <cmath>
 #include <cstdlib>
@@ -1033,7 +1034,9 @@ void BO1Touch_Draw(int localClientNum)
     static int s_frontendFree;
     bool inGame = noMenu;
     if (noMenu && Com_IsMenuLevel(nullptr))
-        inGame = ++s_frontendFree > 20;
+        // the front end's computer terminal and 3D menus leave the key catcher empty too: only with no
+        // menu open at all is Mason really walking
+        inGame = !UI_AnyMenuVisible(localClientNum) && ++s_frontendFree > 20;
     else
         s_frontendFree = 0;
     {
